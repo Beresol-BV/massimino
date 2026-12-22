@@ -294,9 +294,9 @@ export const authOptions: NextAuthOptions = {
   // Authentication providers
   providers,
 
-  // Database session strategy for better security
+  // Sessions live in the database, which is the default with an adapter. Do not write
+  // strategy: 'database' here: NextAuth then refuses to start when no social sign-in is set up.
   session: {
-    strategy: 'database',
     // Session expires after 30 days of inactivity
     maxAge: SESSION_MAX_AGE,
     // Update session activity every 24 hours
