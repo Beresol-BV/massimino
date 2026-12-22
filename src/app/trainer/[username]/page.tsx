@@ -7,8 +7,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { prisma } from '@/core/database';
+import { effectiveVisibility } from '@/lib/profile_visibility';
 import { UserRole } from '@prisma/client';
-import { email_for_trainer_alias } from '@/lib/trainer-aliases';
 
 interface TrainerPageProps {
   params: {
@@ -18,24 +18,21 @@ interface TrainerPageProps {
 
 async function getTrainerByUsername(username: string) {
   try {
-    const email = email_for_trainer_alias(username);
-
-    if (!email) {
-      return null;
-    }
-
-    const user = await prisma.users.findUnique({
+    const user = await prisma.users.findFirst({
       where: {
-        email: email,
-        role: UserRole.TRAINER,
+        // Profile pages link with the id, shared links use the username
+        OR: [{ id: username }, { massiminoUsername: { equals: username, mode: 'insensitive' } }],
+        role: { in: [UserRole.TRAINER, UserRole.ADMIN] },
+        trainer_profiles: { isNot: null },
         status: 'ACTIVE'
       },
       select: {
         id: true,
         name: true,
-        email: true,
         image: true,
         role: true,
+        profileVisibility: true,
+        safety_settings: { select: { profileVisibility: true } },
         trainerVerified: true,
         trainerBio: true,
         trainerRating: true,
@@ -56,7 +53,7 @@ async function getTrainerByUsername(username: string) {
       }
     });
 
-    return user;
+    return user && effectiveVisibility(user) === 'PUBLIC' ? user : null;
   } catch (error) {
     // Database unavailable during build - return null
     console.warn(`Database unavailable when fetching trainer: ${username}`)
@@ -129,7 +126,7 @@ export default async function TrainerPage({ params }: TrainerPageProps) {
   const workoutConsistency = Math.round((workoutLogs.length / 30) * 100);
 
   // Calculate total team members across all teams
-  const totalTeamMembers = ownedTeams.reduce((total: number, team: any) => total + team._count.members, 0);
+  const totalTeamMembers = ownedTeams.reduce((total: number, team: any) => total + team._count.team_members, 0);
 
   // Format location display
   const locationParts = [trainer.city, trainer.state, trainer.country].filter(Boolean);
@@ -273,7 +270,7 @@ export default async function TrainerPage({ params }: TrainerPageProps) {
                   <div key={team.id} className="flex items-center justify-between p-3 bg-slate-50 rounded-lg">
                     <div>
                       <h3 className="font-semibold text-slate-900">{team.name}</h3>
-                      <p className="text-sm text-slate-600">{team._count.members} members</p>
+                      <p className="text-sm text-slate-600">{team._count.team_members} members</p>
                     </div>
                   </div>
                 ))}
