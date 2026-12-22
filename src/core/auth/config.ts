@@ -296,8 +296,7 @@ export const authOptions: NextAuthOptions = {
 
   // Database session strategy for better security
   session: {
-    // Email and password sign-in requires AUTH_SESSION_STRATEGY=jwt (see the README).
-    strategy: process.env.AUTH_SESSION_STRATEGY === 'jwt' ? 'jwt' : 'database',
+    strategy: 'database',
     // Session expires after 30 days of inactivity
     maxAge: SESSION_MAX_AGE,
     // Update session activity every 24 hours
@@ -426,13 +425,11 @@ export const authOptions: NextAuthOptions = {
     },
 
     // Customize session data
-    async session({ session, user, token }) {
-      // Database sessions provide `user`; JWT sessions provide `token`.
-      const userId = user?.id ?? (token?.userId as string | undefined);
-      if (session.user && userId) {
+    async session({ session, user }) {
+      if (session.user && user) {
         // Add user role and safety info to session
         const dbUser = await prisma.users.findUnique({
-          where: { id: userId },
+          where: { id: user.id },
           select: {
             id: true,
             role: true,
@@ -445,7 +442,7 @@ export const authOptions: NextAuthOptions = {
         });
 
         if (dbUser) {
-          session.user.id = userId;
+          session.user.id = user.id;
           session.user.role = dbUser.role;
           session.user.status = dbUser.status;
           session.user.reputationScore = dbUser.reputationScore;

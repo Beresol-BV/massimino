@@ -5,7 +5,8 @@ import { appUrl } from '@/lib/app-url'
 import { REPORT_REASONS } from '@/lib/report_reasons'
 
 const REPORTS_A_DAY = 10
-const MODERATION_EMAIL = 'hello@beresol.eu'
+// Each installation has its own moderators; without an address, reports are only in the admin area
+const MODERATION_EMAIL = process.env.MODERATION_EMAIL || process.env.SMTP_USER
 
 /** A problem the person can fix; the message is safe to show. */
 export class ReportError extends Error {}
@@ -22,7 +23,7 @@ export async function reportUser(
     prisma.safety_reports.count({ where: { reporterId, createdAt: { gte: new Date(Date.now() - 86_400_000) } } }),
   ])
   if (!reported) throw new ReportError('This person is no longer on Massimino.')
-  if (today >= REPORTS_A_DAY) throw new ReportError(`You sent many reports today. Please write to ${MODERATION_EMAIL}.`)
+  if (today >= REPORTS_A_DAY) throw new ReportError('You sent many reports today. Please try again tomorrow.')
 
   const messages = roomId ? await conversation(roomId, reporterId, userId) : []
   await createSafetyReport({
@@ -33,6 +34,7 @@ export async function reportUser(
     ...(messages.length > 0 && { evidence: { messages }, contentType: 'CONVERSATION', contentId: roomId! }),
   })
 
+  if (!MODERATION_EMAIL) return
   const sent = await sendEmail({
     to: MODERATION_EMAIL,
     subject: `Report on Massimino: ${REPORT_REASONS[reason]}`,

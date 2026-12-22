@@ -30,7 +30,6 @@ if (!fs.existsSync('.env')) {
       `DATABASE_URL="${process.env.DATABASE_URL || LOCAL}"`,
       'NEXTAUTH_URL="http://localhost:3000"',
       `NEXTAUTH_SECRET="${crypto.randomBytes(32).toString('base64')}"`,
-      'AUTH_SESSION_STRATEGY="jwt"',
       '',
     ].join('\n')
   )
