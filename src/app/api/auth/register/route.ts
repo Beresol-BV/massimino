@@ -1,12 +1,22 @@
 // src/app/api/auth/register/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/core/database';
+import { checkRateLimit, getClientIdentifier, getRateLimitHeaders, RATE_LIMITS } from '@/lib/rate-limit';
+import { becomeTrainer } from '@/services/trainer/become_trainer';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 
 export async function POST(request: NextRequest) {
   try {
-    const { name, email, password } = await request.json();
+    const rl = checkRateLimit(getClientIdentifier(request), RATE_LIMITS.auth);
+    if (!rl.success) {
+      return NextResponse.json(
+        { error: 'Too many requests. Please try again later.' },
+        { status: 429, headers: getRateLimitHeaders(rl) }
+      );
+    }
+
+    const { name, email, password, isTrainer } = await request.json();
 
     // Validate input
     if (!name || !email || !password) {
@@ -50,7 +60,8 @@ export async function POST(request: NextRequest) {
     const passwordHash = await bcrypt.hash(password, 10);
 
     // Create user in database
-    const user = await prisma.users.create({
+    const user = await prisma.$transaction(async (tx) => {
+    const created = await tx.users.create({
       data: {
         id: crypto.randomUUID(),
         name: name.trim(),
@@ -67,6 +78,10 @@ export async function POST(request: NextRequest) {
         email: true,
         role: true,
       }
+    });
+    if (isTrainer !== true) return created;
+    await becomeTrainer(tx, created.id);
+    return { ...created, role: 'TRAINER' as const };
     });
 
     // Generate email verification token
@@ -86,8 +101,6 @@ export async function POST(request: NextRequest) {
     });
 
     // Send verification email
-    const verificationUrl = `${process.env.NEXTAUTH_URL}/api/auth/verify-email?token=${verificationToken}`;
-    console.log('🔗 Verification link:', verificationUrl);
 
     // Import and use the email service
     const { sendVerificationEmail } = await import('@/services/email/email_service');

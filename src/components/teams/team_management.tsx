@@ -31,6 +31,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 // Icons
 import { Plus, Users, MessageCircle, Dumbbell, Settings, UserPlus, Check, X, Send, Link2, Copy, QrCode, Share2 } from 'lucide-react';
+import { teamColours } from '@/types/teams';
 
 // QR Code
 import { QRCodeSVG } from 'qrcode.react';
@@ -38,6 +39,15 @@ import { QRCodeSVG } from 'qrcode.react';
 interface TeamManagementProps {
   className?: string;
   onTeamSelect?: (team: Team) => void;
+}
+
+async function saveSocialLink(teamId: string, field: string, url: string) {
+  const res = await fetch(`/api/teams/${teamId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ aesthetic_settings: { social_links: { [field]: url.trim() } } }),
+  }).catch(() => null);
+  notify(res?.ok ? 'Link saved.' : 'The link could not be saved. Use a full address that starts with https://');
 }
 
 export function TeamManagement({ className, onTeamSelect }: TeamManagementProps) {
@@ -98,7 +108,7 @@ export function TeamManagement({ className, onTeamSelect }: TeamManagementProps)
   if (!session?.user || (!isTrainer(user) && !isAdmin(user))) {
     return (
       <div className="p-6 text-center">
-        <p className="text-gray-500">Only verified trainers and admins can manage teams.</p>
+        <p className="text-gray-500">Only trainers and admins can manage teams.</p>
       </div>
     );
   }
@@ -660,8 +670,7 @@ export function TeamManagement({ className, onTeamSelect }: TeamManagementProps)
             <div className="grid gap-4">
               {teams.map((team) => {
                 const aesthetic: any = (team as any).aestheticSettings || (team as any).aesthetic_settings || {};
-                const primary = aesthetic.primaryColor || aesthetic.primary_colour || '#2b5069';
-                const secondary = aesthetic.secondaryColor || aesthetic.secondary_colour || '#94b2c6';
+                const { primary, secondary } = teamColours(aesthetic);
                 return (
                 <Card key={team.id} className="hover:shadow-md transition-shadow cursor-pointer" onClick={() => {
                   setSelectedTeam(team);
@@ -750,7 +759,7 @@ export function TeamManagement({ className, onTeamSelect }: TeamManagementProps)
                   <CardContent className="space-y-4">
                     <div className="flex flex-wrap items-center gap-2">
                       <input id="team-media-file" type="file" className="text-sm min-w-0 max-w-full" />
-                      <select id="team-media-type" className="border rounded-md p-2 text-sm">
+                      <select id="team-media-type" aria-label="Media type" className="border rounded-md p-2 text-sm">
                         <option value="image">Image</option>
                         <option value="video">Video</option>
                       </select>
@@ -786,61 +795,53 @@ export function TeamManagement({ className, onTeamSelect }: TeamManagementProps)
                     <div className="grid md:grid-cols-2 gap-3">
                       <div>
                         <Label className="text-sm">Instagram URL</Label>
-                        <Input
+                        <Input aria-label="https://instagram.com/"
                           defaultValue={(selectedTeam as any)?.aestheticSettings?.socialLinks?.instagramUrl || ''}
                           placeholder="https://instagram.com/..."
                           onBlur={async (e) => {
                             if (!selectedTeam) return;
                             const url = e.target.value;
-                            await fetch(`/api/teams/${selectedTeam.id}`, {
-                              method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ aesthetic_settings: { social_links: { instagram_url: url } } })
-                            });
+                            if (url === e.target.defaultValue) return;
+                            await saveSocialLink(selectedTeam.id, 'instagram_url', url);
                           }}
                         />
                       </div>
                       <div>
                         <Label className="text-sm">TikTok URL</Label>
-                        <Input
+                        <Input aria-label="https://tiktok.com/@"
                           defaultValue={(selectedTeam as any)?.aestheticSettings?.socialLinks?.tiktokUrl || ''}
                           placeholder="https://tiktok.com/@..."
                           onBlur={async (e) => {
                             if (!selectedTeam) return;
                             const url = e.target.value;
-                            await fetch(`/api/teams/${selectedTeam.id}`, {
-                              method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ aesthetic_settings: { social_links: { tiktok_url: url } } })
-                            });
+                            if (url === e.target.defaultValue) return;
+                            await saveSocialLink(selectedTeam.id, 'tiktok_url', url);
                           }}
                         />
                       </div>
                       <div>
                         <Label className="text-sm">Facebook URL</Label>
-                        <Input
+                        <Input aria-label="https://facebook.com/"
                           defaultValue={(selectedTeam as any)?.aestheticSettings?.socialLinks?.facebookUrl || ''}
                           placeholder="https://facebook.com/..."
                           onBlur={async (e) => {
                             if (!selectedTeam) return;
                             const url = e.target.value;
-                            await fetch(`/api/teams/${selectedTeam.id}`, {
-                              method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ aesthetic_settings: { social_links: { facebook_url: url } } })
-                            });
+                            if (url === e.target.defaultValue) return;
+                            await saveSocialLink(selectedTeam.id, 'facebook_url', url);
                           }}
                         />
                       </div>
                       <div>
                         <Label className="text-sm">YouTube URL</Label>
-                        <Input
+                        <Input aria-label="https://youtube.com/@"
                           defaultValue={(selectedTeam as any)?.aestheticSettings?.socialLinks?.youtubeUrl || ''}
                           placeholder="https://youtube.com/@..."
                           onBlur={async (e) => {
                             if (!selectedTeam) return;
                             const url = e.target.value;
-                            await fetch(`/api/teams/${selectedTeam.id}`, {
-                              method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ aesthetic_settings: { social_links: { youtube_url: url } } })
-                            });
+                            if (url === e.target.defaultValue) return;
+                            await saveSocialLink(selectedTeam.id, 'youtube_url', url);
                           }}
                         />
                       </div>
@@ -970,7 +971,7 @@ export function TeamManagement({ className, onTeamSelect }: TeamManagementProps)
                   <Separator className="my-4" />
 
                   <div className="flex gap-2">
-                    <Input
+                    <Input aria-label="Send a message to the team"
                       placeholder="Send a message to the team..."
                       value={newMessage}
                       onChange={(e) => setNewMessage(e.target.value)}

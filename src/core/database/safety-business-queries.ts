@@ -7,6 +7,7 @@
 
 import { prisma } from './client';
 import { Prisma } from '@prisma/client';
+import { toNumber } from '@/lib/decimal';
 
 // Define types locally since Prisma client may not be available
 export const UserRole = {
@@ -539,7 +540,7 @@ export async function getModerationStatistics(timeframe: 'day' | 'week' | 'month
 export async function createSafetyReport(data: {
   reporterId: string;
   reportedUserId: string;
-  violationType: ViolationTypeType;
+  violationType: Prisma.safety_reportsUncheckedCreateInput['violationType'];
   description: string;
   evidence?: any;
   contentId?: string;
@@ -563,12 +564,8 @@ export async function getPendingSafetyReports(params: {
   priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
   limit?: number;
   offset?: number;
-}): Promise<Array<SafetyReport & {
-  reporter: { name: string | null; role: UserRoleType };
-  reportedUser: { name: string | null; role: UserRoleType; reputationScore: number };
-}>> {
-  // @ts-expect-error Prisma type mismatch with local types
-  return prisma.safety_reports.findMany({
+}) {
+  const reports = await prisma.safety_reports.findMany({
     where: {
       status: { in: ['PENDING', 'INVESTIGATING'] },
       ...(params.priority && { priority: params.priority }),
@@ -578,16 +575,22 @@ export async function getPendingSafetyReports(params: {
         select: { name: true, role: true },
       },
       users_safety_reports_reportedUserIdTousers: {
-        select: { name: true, role: true, reputationScore: true },
+        select: { name: true, role: true, reputationScore: true, email: true },
       },
     },
-    orderBy: [
-      { priority: 'desc' },
-      { createdAt: 'asc' },
-    ],
-    take: params.limit || 20,
-    skip: params.offset || 0,
+    orderBy: { createdAt: 'asc' },
   });
+  // The priority is text, so the database cannot put it in order of urgency
+  const urgency = ['URGENT', 'HIGH', 'MEDIUM', 'NORMAL', 'LOW'];
+  const offset = params.offset || 0;
+  return reports
+    .sort((a, b) => urgency.indexOf(a.priority) - urgency.indexOf(b.priority))
+    .slice(offset, offset + (params.limit || 20))
+    .map(({ users_safety_reports_reporterIdTousers: reporter, users_safety_reports_reportedUserIdTousers: reportedUser, ...report }) => ({
+      ...report,
+      reporter,
+      reportedUser,
+    }));
 }
 
 /**
@@ -597,19 +600,15 @@ export async function updateSafetyReport(
   reportId: string,
   updates: {
     status?: 'PENDING' | 'INVESTIGATING' | 'RESOLVED' | 'DISMISSED';
-    assignedTo?: string;
+    resolvedBy?: string;
     resolution?: string;
-    actionTaken?: string;
   }
 ): Promise<SafetyReport> {
   return prisma.safety_reports.update({
     where: { id: reportId },
     data: {
       ...updates,
-      ...(updates.status === 'RESOLVED' && { resolvedAt: new Date() }),
-      ...(updates.assignedTo && { 
-        status: updates.status || 'INVESTIGATING',
-      }),
+      ...((updates.status === 'RESOLVED' || updates.status === 'DISMISSED') && { resolvedAt: new Date() }),
     },
   }) as any;
 }
@@ -896,7 +895,7 @@ function determineUserRestrictions(
 /**
  * Determine priority for safety reports
  */
-function determinePriority(category: ViolationTypeType, description: string): 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT' {
+function determinePriority(category: Prisma.safety_reportsUncheckedCreateInput['violationType'], description: string): 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT' {
   // High priority categories
   if (category === ViolationType.THREAT || category === ViolationType.HATE_SPEECH || category === ViolationType.PRIVACY_VIOLATION) {
     return 'URGENT';
@@ -1340,9 +1339,11 @@ export async function getTrainerEarnings(
   });
 
   return {
-    totalAmount: earnings._sum.amount || 0,
-    trainerEarnings: earnings._sum.trainerEarnings || 0,
-    platformFee: earnings._sum.platformFee || 0,
+    // Wrap in toNumber so the API serialises plain numbers regardless of
+    // whether the Prisma client returns Float (number) or Decimal.
+    totalAmount: toNumber(earnings._sum.amount),
+    trainerEarnings: toNumber(earnings._sum.trainerEarnings),
+    platformFee: toNumber(earnings._sum.platformFee),
     transactionCount: earnings._count,
     period
   };
@@ -1627,7 +1628,7 @@ export async function processRefund(paymentId: string, refundAmount: number, rea
     where: { id: paymentId },
     data: {
       refundAmount,
-      status: refundAmount >= payment.amount ? 'REFUNDED' : 'PARTIALLY_REFUNDED',
+      status: refundAmount >= toNumber(payment.amount) ? 'REFUNDED' : 'PARTIALLY_REFUNDED',
       metadata: {
         ...payment.metadata as any,
         refundReason: reason,
@@ -1638,7 +1639,7 @@ export async function processRefund(paymentId: string, refundAmount: number, rea
 
   // Update trainer earnings
   if (payment.trainerEarnings && refundAmount > 0) {
-    const refundFromEarnings = Math.min(refundAmount, payment.trainerEarnings);
+    const refundFromEarnings = Math.min(refundAmount, toNumber(payment.trainerEarnings));
     await prisma.trainer_profiles.update({
       where: { id: payment.trainerId },
       data: {
@@ -1717,9 +1718,9 @@ export async function getTrainerPaymentAnalytics(
   ]);
 
   return {
-    totalAmount: payments._sum.amount || 0,
-    trainerEarnings: payments._sum.trainerEarnings || 0,
-    platformFee: payments._sum.platformFee || 0,
+    totalAmount: toNumber(payments._sum.amount),
+    trainerEarnings: toNumber(payments._sum.trainerEarnings),
+    platformFee: toNumber(payments._sum.platformFee),
     transactionCount: payments._count,
     paymentsByType,
     paymentsByStatus,
@@ -1940,7 +1941,7 @@ export async function joinPremiumTeam(teamId: string, userId: string, paymentId?
   let isTrialActive = false;
   let trialEndsAt: Date | undefined;
 
-  if (team.price > 0 && !paymentId) {
+  if (toNumber(team.price) > 0 && !paymentId) {
     status = 'SUSPENDED';
   } else if (team.requireApproval) {
     status = 'SUSPENDED';
@@ -2241,8 +2242,8 @@ export async function getTeamAnalytics(teamId: string, ownerId: string) {
       return acc;
     }, {} as Record<string, number>),
     revenue: {
-      totalRevenue: revenueStats._sum.amount || 0,
-      trainerEarnings: revenueStats._sum.trainerEarnings || 0,
+      totalRevenue: toNumber(revenueStats._sum.amount),
+      trainerEarnings: toNumber(revenueStats._sum.trainerEarnings),
       totalPayments: revenueStats._count
     },
     trends: {
@@ -2463,7 +2464,7 @@ export async function joinChallenge(challengeId: string, userId: string, payment
   }
 
   // Determine status based on entry fee
-  const status = (challenge.entryFee && challenge.entryFee > 0 && !paymentId)
+  const status = (toNumber(challenge.entryFee) > 0 && !paymentId)
     ? 'PENDING_PAYMENT'
     : 'REGISTERED';
 

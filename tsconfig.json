@@ -57,6 +57,7 @@
     "config/**/*"
   ],
   "exclude": [
+    "**/* 2.*",
     "node_modules",
     ".next",
     "dist",
@@ -67,7 +68,8 @@
     "mobile/**/*",
     "**/*_backup.*",
     "**/*.backup.*",
-    "src/scripts/**/*"
+    "src/scripts/**/*",
+    "massimino/**/*"
   ],
   "ts-node": {
     "compilerOptions": {

@@ -800,7 +800,7 @@ export function MassichatInterface({ initialSessionId, flashMessage }: { initial
         <div className="flex-shrink-0 border-t border-gray-100 px-4 py-3 bg-white">
           <div className="flex items-center gap-2">
             <div className="flex-1 relative">
-              <input
+              <input aria-label="Ask me about your workout"
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -812,6 +812,7 @@ export function MassichatInterface({ initialSessionId, flashMessage }: { initial
             <button
               onClick={sendMessage}
               disabled={loading}
+              aria-label="Send message"
               className={`w-10 h-10 flex items-center justify-center rounded-xl transition-all flex-shrink-0 ${
                 input.trim()
                   ? 'bg-[#2b5069] text-white hover:bg-brand-primary-dark shadow-sm'
@@ -837,7 +838,7 @@ export function MassichatInterface({ initialSessionId, flashMessage }: { initial
             <div className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
-                <input
+                <input aria-label="Template name"
                   type="text"
                   value={templateForm.name}
                   onChange={(e) => setTemplateForm({ ...templateForm, name: e.target.value })}
@@ -847,7 +848,7 @@ export function MassichatInterface({ initialSessionId, flashMessage }: { initial
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Difficulty</label>
-                <select
+                <select aria-label="Difficulty"
                   className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:ring-2 focus:ring-[#2b5069]/20 focus:border-[#2b5069] outline-none transition-all"
                   value={templateForm.difficulty}
                   onChange={(e) => setTemplateForm({ ...templateForm, difficulty: e.target.value as any })}
@@ -859,7 +860,7 @@ export function MassichatInterface({ initialSessionId, flashMessage }: { initial
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Tags (comma-separated)</label>
-                <input
+                <input aria-label="e.g., arms, hypertrophy"
                   type="text"
                   value={templateForm.tags}
                   onChange={(e) => setTemplateForm({ ...templateForm, tags: e.target.value })}

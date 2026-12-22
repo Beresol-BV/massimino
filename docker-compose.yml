@@ -1,0 +1,17 @@
+# A local PostgreSQL for development. `npm run setup` starts it for you.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: massimino
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - massimino-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d massimino"]
+      interval: 2s
+      retries: 30
+volumes:
+  massimino-db:

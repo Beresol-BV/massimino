@@ -22,7 +22,6 @@ interface Message {
   users: {
     id: string;
     name: string | null;
-    email: string;
     image: string | null;
     role: string;
   };
@@ -198,7 +197,7 @@ export function AthleteChatModal({
 
               {/* Message Input */}
               <div className="flex gap-2 border-t pt-4">
-                <Textarea
+                <Textarea aria-label="Type a message... (Press Enter to send)"
                   value={newMessage}
                   onChange={(e) => setNewMessage(e.target.value)}
                   onKeyDown={handleKeyDown}

@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
@@ -41,13 +41,13 @@ export default function KnowledgeBasePage() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Fitness Knowledge Base</CardTitle>
+        <h1 className="text-2xl font-semibold leading-none tracking-tight">Fitness Knowledge Base</h1>
         <CardDescription>Upload training documents to power Massichat answers</CardDescription>
       </CardHeader>
       <CardContent>
         <div className="space-y-4">
           <div className="flex items-center gap-3">
-            <Input type="file" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+            <Input type="file" aria-label="Document" onChange={(e) => setFile(e.target.files?.[0] || null)} />
             <Button onClick={uploadDocument} disabled={!file || loading}>{loading ? 'Uploading...' : 'Upload & Vectorize'}</Button>
           </div>
           {status && <div className="text-sm text-gray-700">{status}</div>}

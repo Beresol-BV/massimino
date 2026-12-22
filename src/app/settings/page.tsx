@@ -1,6 +1,7 @@
 // src/app/settings/page.tsx
 'use client';
 
+import { BlockedPeople } from '@/components/safety/blocked_people';
 import { useState, useEffect } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
@@ -244,7 +245,7 @@ export default function SettingsPage() {
             <div className="flex items-center justify-between">
               <div>
                 <Label htmlFor="allowTrainerMessages" className="font-medium">Allow Trainer Messages</Label>
-                <p className="text-sm text-gray-500">Trainers can send you messages</p>
+                <p className="text-sm text-gray-500">Verified trainers can send you messages</p>
               </div>
               <Switch
                 id="allowTrainerMessages"
@@ -322,6 +323,10 @@ export default function SettingsPage() {
                 </SelectContent>
               </Select>
             </div>
+
+            <Separator />
+
+            <BlockedPeople />
           </CardContent>
         </Card>
 

@@ -1,5 +1,7 @@
 // src/app/teams/[id]/page.tsx
-import React from 'react';
+import React, { cache } from 'react';
+import { TeamService } from '@/services/teams/team_service';
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import fs from 'fs';
@@ -7,6 +9,9 @@ import path from 'path';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/core';
 import { Users, Music, ArrowLeft, CheckCircle, Dumbbell, Clock, Target } from 'lucide-react';
+import { teamColours } from '@/types/teams';
+import { isBlocked } from '@/services/safety/blocks';
+import { ReportTrainer } from '@/components/safety/report_trainer';
 
 // Dynamic imports for client components
 const TeamMembersLogs = dynamic(
@@ -24,18 +29,8 @@ const TeamShareButton = dynamic(
   { ssr: false, loading: () => <div className="h-10 w-24 bg-white/20 animate-pulse rounded-lg"></div> }
 );
 
-async function get_team_details(team_id: string) {
-  try {
-    const baseUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.NEXTAUTH_URL || 'http://localhost:3000';
-    const res = await fetch(`${baseUrl}/api/teams/${team_id}?action=details`, { cache: 'no-store' });
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data?.success) return data.data;
-    return null;
-  } catch {
-    return null;
-  }
-}
+// Read once per request, shared by the metadata and the page
+const get_team_details = cache(async (team_id: string): Promise<any> => TeamService.getById(team_id).catch(() => null));
 
 // Map team program IDs to template files
 const TEAM_PROGRAM_MAP: Record<string, string> = {
@@ -56,12 +51,19 @@ function loadTeamProgram(programId: string): any | null {
   return null;
 }
 
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
+  const team = await get_team_details((await params).id);
+  // A private team's name stays out of link previews and search engines
+  if (!team || team.visibility !== 'PUBLIC') return { title: 'Team', robots: { index: false } };
+  return { title: team.name };
+}
+
 export default async function TeamPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const session = await getServerSession(authOptions);
   const team = await get_team_details(id);
 
-  if (!team) {
+  if (!team || (session?.user?.id && (await isBlocked(session.user.id, team.trainerId)))) {
     return (
       <div className="min-h-screen bg-brand-secondary flex items-center justify-center px-4">
         <div className="text-center">
@@ -83,20 +85,21 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
   }
 
   const aesthetic = team.aestheticSettings || team.aesthetic_settings || {};
-  const primary = aesthetic.primaryColor || aesthetic.primary_colour || '#2b5069';
-  const secondary = aesthetic.secondaryColor || aesthetic.secondary_colour || '#94b2c6';
-  const background = aesthetic.backgroundColor || aesthetic.background_colour || '#ffffff';
+  const { primary, secondary, background } = teamColours(aesthetic);
   const coverImage: string | null = aesthetic.coverImage || null;
-  const social = aesthetic.socialLinks || aesthetic.social_links || {};
-  const gallery: Array<{ type: string; url: string }> = aesthetic.gallery || [];
   const trainer = team.trainer || {};
-  const teamProgram = aesthetic.programId ? loadTeamProgram(aesthetic.programId) : null;
 
   // Check if user is already a member
   const userId = session?.user?.id;
   const isMember = team.members?.some((m: any) => m.userId === userId || m.user?.id === userId);
   const isTrainer = team.trainerId === userId;
   const isFull = team.memberCount >= team.maxMembers;
+
+  // A private team shows outsiders its name and trainer only
+  const canSeeContent = team.visibility !== 'PRIVATE' || isMember || isTrainer || session?.user?.role === 'ADMIN';
+  const social = (canSeeContent && (aesthetic.socialLinks || aesthetic.social_links)) || {};
+  const gallery: Array<{ type: string; url: string }> = (canSeeContent && aesthetic.gallery) || [];
+  const teamProgram = canSeeContent && aesthetic.programId ? loadTeamProgram(aesthetic.programId) : null;
 
   // Format visibility for display
   const formatVisibility = (visibility: string) => {
@@ -231,7 +234,7 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
         </div>
 
         {/* Spotify bar */}
-        {team.spotifyPlaylistUrl && (
+        {canSeeContent && team.spotifyPlaylistUrl && (
           <div className="bg-white rounded-2xl shadow-sm p-5 mb-8 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ backgroundColor: primary + '15' }}>
@@ -462,14 +465,16 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
                 Open team management <span>→</span>
               </Link>
             </div>
-            <TeamMembersLogs team_id={team.id} accent_colour={primary} />
+            {(isMember || isTrainer) && <TeamMembersLogs team_id={team.id} accent_colour={primary} />}
           </div>
         )}
 
         {/* Members log (always shown when program exists) */}
-        {teamProgram?.training_days && teamProgram.training_days.length > 0 && (
+        {(isMember || isTrainer) && teamProgram?.training_days && teamProgram.training_days.length > 0 && (
           <TeamMembersLogs team_id={team.id} accent_colour={primary} />
         )}
+
+        {userId && !isTrainer && <ReportTrainer userId={team.trainerId} name={trainer.name || 'this trainer'} />}
       </div>
     </div>
   );

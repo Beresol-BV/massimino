@@ -1,14 +1,12 @@
 import { prisma } from '@/core/database';
 import { nanoid } from 'nanoid';
-import { Resend } from 'resend';
-
-// Created lazily so builds and environments without RESEND_API_KEY don't crash on import
-function getResend(): Resend {
-  if (!process.env.RESEND_API_KEY) {
-    throw new Error('RESEND_API_KEY is not configured');
-  }
-  return new Resend(process.env.RESEND_API_KEY);
-}
+import type { Prisma } from '@prisma/client';
+import { becomeTrainer } from '@/services/trainer/become_trainer';
+import { linkAthlete } from './link_athlete';
+import { sendEmail } from '@/services/email/email_service';
+import { appUrl } from '@/lib/app-url';
+import { escapeHtml } from '@/lib/escape-html';
+import { blockedIds, isBlocked } from '@/services/safety/blocks';
 
 export interface AthleteInvitation {
   id: string;
@@ -78,13 +76,15 @@ export async function getMyAthletes(trainerId: string): Promise<MyAthletesData> 
     where: { userId: trainerId },
   });
 
+  // An administrator who never coached has no trainer profile, so no athletes either
   if (!trainerProfile) {
-    throw new Error('Trainer profile not found');
+    return { withProfile: [], withoutProfile: [], pendingRequests: [] };
   }
 
   // Get athletes with profiles (existing clients)
   const withProfile = await prisma.trainer_clients.findMany({
     where: {
+      clientId: { notIn: [...(await blockedIds(trainerId))] },
       trainerId: trainerProfile.id,
       status: { in: ['ACTIVE', 'INACTIVE', 'PAUSED'] },
     },
@@ -157,14 +157,47 @@ export async function inviteAthlete(
   name?: string,
   message?: string
 ): Promise<AthleteInvitation> {
-  // Check if user already exists
+  email = email.trim().toLowerCase();
+
+  // Someone with an account can be invited too: they sign in and accept
   const existingUser = await prisma.users.findUnique({
     where: { email },
+    select: { id: true, safety_settings: { select: { requireVerifiedTrainers: true } } },
   });
 
-  if (existingUser) {
-    throw new Error('User already has a Massimino profile. Please add them directly.');
+  if (existingUser?.id === trainerId) {
+    throw new Error('You cannot invite yourself');
   }
+
+  if (await isBlocked(trainerId, existingUser?.id)) {
+    throw new Error('This person does not accept invitations from you');
+  }
+
+  const alreadyCoached = existingUser && await prisma.trainer_clients.findFirst({
+    where: { clientId: existingUser.id, status: 'ACTIVE', trainer_profiles: { userId: trainerId } },
+    select: { id: true },
+  });
+
+  if (alreadyCoached) {
+    throw new Error('This person is already one of your athletes');
+  }
+
+  // Their own setting: "Only accept coaching from verified trainers"
+  if (existingUser?.safety_settings?.requireVerifiedTrainers) {
+    const me = await prisma.users.findUnique({ where: { id: trainerId }, select: { trainerVerified: true } });
+    if (!me?.trainerVerified) throw new Error('This person only accepts coaching from verified trainers');
+  }
+
+  // Anyone can be a trainer, and this sends email to people who may not know Massimino
+  const today = await prisma.athlete_invitations.count({
+    where: { trainerId, sentAt: { gte: new Date(Date.now() - 86_400_000) } },
+  });
+  if (today >= 30) {
+    throw new Error('You can send 30 invitations a day. Please send the others tomorrow.');
+  }
+
+  // The athlete is linked to the coach's trainer profile when they accept, so it must exist
+  await prisma.$transaction((tx) => becomeTrainer(tx, trainerId));
 
   // Check if invitation already exists
   const existingInvitation = await prisma.athlete_invitations.findFirst({
@@ -207,8 +240,7 @@ export async function inviteAthlete(
 
   // Send email via Resend
   try {
-    await getResend().emails.send({
-      from: 'Massimino <noreply@massimino.fitness>',
+    const sent = await sendEmail({
       to: email,
       subject: `${trainer?.name || 'Your coach'} invited you to Massimino`,
       html: `
@@ -231,11 +263,11 @@ export async function inviteAthlete(
             </div>
             <div class="content">
               <p>Dear athlete,</p>
-              <p>Your coach <strong>${trainer?.name || 'Your trainer'}</strong> has invited you to join them on Massimino.</p>
-              ${message ? `<p><em>"${message}"</em></p>` : ''}
+              <p>Your coach <strong>${escapeHtml(trainer?.name || 'Your trainer')}</strong> has invited you to join them on Massimino.</p>
+              ${message ? `<p><em>"${escapeHtml(message)}"</em></p>` : ''}
               <p>Click here to discover the workout log they have created for you:</p>
               <p style="text-align: center;">
-                <a href="${process.env.NEXT_PUBLIC_BASE_URL}/accept-invitation/${token}" class="button">
+                <a href="${appUrl()}/accept-invitation/${token}" class="button">
                   Join Massimino
                 </a>
               </p>
@@ -243,7 +275,7 @@ export async function inviteAthlete(
             </div>
             <div class="footer">
               <p>
-                <a href="${process.env.NEXT_PUBLIC_BASE_URL}/feedback">Give Us Your Feedback</a>
+                <a href="${appUrl()}/feedback">Give Us Your Feedback</a>
               </p>
               <p>We look forward to working out with you!</p>
               <p>Massimino Team</p>
@@ -253,6 +285,7 @@ export async function inviteAthlete(
         </html>
       `,
     });
+    if (!sent.success) throw new Error(sent.error);
   } catch (error) {
     console.error('Failed to send invitation email:', error);
     // Delete the invitation since email failed
@@ -293,68 +326,43 @@ export async function acceptCoachingRequest(
     throw new Error('Request already processed');
   }
 
-  // Get trainer profile
-  const trainerProfile = await prisma.trainer_profiles.findFirst({
-    where: { userId: trainerId },
-  });
+  const trainerClient = await prisma.$transaction(async (tx) => {
+    // Two clicks, or two open windows: only the first one counts
+    const { count } = await tx.coaching_requests.updateMany({
+      where: { id: requestId, status: 'PENDING' },
+      data: { status: 'ACCEPTED', respondedAt: new Date(), trainerNotes: notes || null },
+    });
+    if (count === 0) throw new Error('Request already processed');
 
-  if (!trainerProfile) {
-    throw new Error('Trainer profile not found');
-  }
-
-  // Create trainer-client relationship
-  const trainerClient = await prisma.trainer_clients.create({
-    data: {
-      id: nanoid(),
-      trainerId: trainerProfile.id,
-      clientId: request.athleteId,
-      status: 'ACTIVE',
-      startDate: new Date(),
-      notes: notes || `Accepted coaching request from ${request.athlete.name}`,
-      goals: [],
+    await becomeTrainer(tx, trainerId);
+    const profile = await tx.trainer_profiles.findUniqueOrThrow({
+      where: { userId: trainerId },
+      select: { id: true, users: { select: { name: true } } },
+    });
+    await linkAthlete(tx, profile.id, request.athleteId, {
       source: 'REQUEST',
-      updatedAt: new Date(),
-    },
-    include: {
-      users: {
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          image: true,
-          massiminoUsername: true,
-        },
+      notes: notes || `Accepted coaching request from ${request.athlete.name}`,
+    });
+    await tell(tx, request.athleteId, 'You have a coach', `${profile.users.name || 'Your coach'} accepted your request. You can write to each other now.`, trainerId);
+    return tx.trainer_clients.findUniqueOrThrow({
+      where: { trainerId_clientId: { trainerId: profile.id, clientId: request.athleteId } },
+      include: {
+        users: { select: { id: true, name: true, email: true, image: true, massiminoUsername: true } },
       },
-    },
-  });
-
-  // Update request status
-  await prisma.coaching_requests.update({
-    where: { id: requestId },
-    data: {
-      status: 'ACCEPTED',
-      respondedAt: new Date(),
-      trainerNotes: notes || null,
-    },
-  });
-
-  // Update trainer profile client count
-  await prisma.trainer_profiles.update({
-    where: { id: trainerProfile.id },
-    data: {
-      activeClients: {
-        increment: 1,
-      },
-      totalClients: {
-        increment: 1,
-      },
-    },
+    });
   });
 
   return {
     ...trainerClient,
     client: trainerClient.users,
   };
+}
+
+/** A line in someone's notifications, about another person (so it goes when that account goes). */
+function tell(tx: Prisma.TransactionClient, userId: string, title: string, body: string, aboutUserId: string, page?: string) {
+  return tx.push_notifications.create({
+    data: { id: nanoid(), userId, type: 'GENERAL', title, body, data: { aboutUserId, ...(page && { page }) } },
+  });
 }
 
 /**
@@ -381,13 +389,14 @@ export async function declineCoachingRequest(
     throw new Error('Request already processed');
   }
 
-  await prisma.coaching_requests.update({
-    where: { id: requestId },
-    data: {
-      status: 'DECLINED',
-      respondedAt: new Date(),
-      trainerNotes: reason || null,
-    },
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.coaching_requests.updateMany({
+      where: { id: requestId, status: 'PENDING' },
+      data: { status: 'DECLINED', respondedAt: new Date(), trainerNotes: reason || null },
+    });
+    if (count === 0) throw new Error('Request already processed');
+    const trainer = await tx.users.findUnique({ where: { id: trainerId }, select: { name: true } });
+    await tell(tx, request.athleteId, 'About your coaching request', `${trainer?.name || 'The coach'} cannot take you on right now.`, trainerId, '/massiminos');
   });
 }
 
@@ -399,45 +408,55 @@ export async function requestCoaching(
   trainerId: string,
   message?: string
 ): Promise<CoachingRequest> {
-  // Check if request already exists
-  const existingRequest = await prisma.coaching_requests.findUnique({
-    where: {
-      athleteId_trainerId: {
-        athleteId,
-        trainerId,
-      },
-    },
-  });
+  if (athleteId === trainerId) throw new Error('You cannot coach yourself');
 
-  if (existingRequest) {
-    if (existingRequest.status === 'PENDING') {
-      throw new Error('You already have a pending request with this trainer');
-    }
-    if (existingRequest.status === 'ACCEPTED') {
-      throw new Error('You are already being coached by this trainer');
-    }
+  const pair = { athleteId, trainerId };
+  const [trainer, link, existing, today] = await Promise.all([
+    prisma.users.findFirst({
+      where: { id: trainerId, status: 'ACTIVE', role: { in: ['TRAINER', 'ADMIN'] }, trainer_profiles: { isNot: null } },
+      select: { email: true, name: true },
+    }),
+    prisma.trainer_clients.findFirst({
+      where: { clientId: athleteId, status: 'ACTIVE', trainer_profiles: { userId: trainerId } },
+      select: { id: true },
+    }),
+    prisma.coaching_requests.findUnique({ where: { athleteId_trainerId: pair } }),
+    prisma.coaching_requests.count({ where: { athleteId, requestedAt: { gte: new Date(Date.now() - 86_400_000) } } }),
+  ]);
+
+  if (!trainer || (await isBlocked(athleteId, trainerId))) throw new Error('This trainer is not available');
+  if (link) throw new Error('You are already being coached by this trainer');
+  if (existing?.status === 'PENDING') throw new Error('You already have a pending request with this trainer');
+  // A "no" stands for a month
+  if (existing?.status === 'DECLINED' && existing.respondedAt && existing.respondedAt.getTime() > Date.now() - 30 * 86_400_000) {
+    throw new Error('This trainer cannot take you on right now. You can ask again in a month.');
   }
+  if (today >= 10) throw new Error('You have sent many requests today. Please try again tomorrow.');
 
-  // Create request
-  const request = await prisma.coaching_requests.create({
-    data: {
-      athleteId,
-      trainerId,
-      status: 'PENDING',
-      message: message || null,
-    },
-    include: {
-      athlete: {
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          image: true,
-          massiminoUsername: true,
-        },
+  const text = typeof message === 'string' && message.trim() ? message.trim().slice(0, 1000) : null;
+  const request = await prisma.$transaction(async (tx) => {
+    const saved = await tx.coaching_requests.upsert({
+      where: { athleteId_trainerId: pair },
+      create: { ...pair, status: 'PENDING', message: text },
+      update: { status: 'PENDING', message: text, requestedAt: new Date(), respondedAt: null, trainerNotes: null },
+      include: {
+        athlete: { select: { id: true, name: true, email: true, image: true, massiminoUsername: true } },
       },
-    },
+    });
+    await tell(tx, trainerId, 'New coaching request', `${saved.athlete.name || 'Someone'} would like you to be their coach.`, athleteId, '/my-athletes');
+    return saved;
   });
+
+  const sent = await sendEmail({
+    to: trainer.email,
+    subject: 'New coaching request on Massimino',
+    text:
+      `Hello${trainer.name ? ` ${trainer.name}` : ''},\n\n` +
+      `${request.athlete.name || 'Someone'} would like you to be their coach.` +
+      (text ? `\n\nTheir message: ${text}` : '') +
+      `\n\nAccept or decline here:\n${appUrl()}/my-athletes\n\nMassimino`,
+  });
+  if (!sent.success) console.error('Coaching request email not sent:', sent.error);
 
   return request;
 }
@@ -463,6 +482,7 @@ export async function getAthleteWorkouts(
     where: {
       trainerId: trainerProfile.id,
       clientId: athleteId,
+      status: 'ACTIVE',
     },
   });
 
@@ -516,6 +536,7 @@ export async function getAthleteProgress(
     where: {
       trainerId: trainerProfile.id,
       clientId: athleteId,
+      status: 'ACTIVE',
     },
   });
 
@@ -640,8 +661,7 @@ export async function resendInvitation(
 
   // Resend email
   try {
-    await getResend().emails.send({
-      from: 'Massimino <noreply@massimino.fitness>',
+    const sent = await sendEmail({
       to: invitation.athleteEmail,
       subject: `${trainer?.name || 'Your coach'} invited you to Massimino`,
       html: `
@@ -664,11 +684,11 @@ export async function resendInvitation(
             </div>
             <div class="content">
               <p>Dear athlete,</p>
-              <p>Your coach <strong>${trainer?.name || 'Your trainer'}</strong> has invited you to join them on Massimino.</p>
-              ${invitation.message ? `<p><em>"${invitation.message}"</em></p>` : ''}
+              <p>Your coach <strong>${escapeHtml(trainer?.name || 'Your trainer')}</strong> has invited you to join them on Massimino.</p>
+              ${invitation.message ? `<p><em>"${escapeHtml(invitation.message)}"</em></p>` : ''}
               <p>Click here to discover the workout log they have created for you:</p>
               <p style="text-align: center;">
-                <a href="${process.env.NEXT_PUBLIC_BASE_URL}/accept-invitation/${invitation.token}" class="button">
+                <a href="${appUrl()}/accept-invitation/${invitation.token}" class="button">
                   Join Massimino
                 </a>
               </p>
@@ -676,7 +696,7 @@ export async function resendInvitation(
             </div>
             <div class="footer">
               <p>
-                <a href="${process.env.NEXT_PUBLIC_BASE_URL}/feedback">Give Us Your Feedback</a>
+                <a href="${appUrl()}/feedback">Give Us Your Feedback</a>
               </p>
               <p>We look forward to working out with you!</p>
               <p>Massimino Team</p>
@@ -686,6 +706,7 @@ export async function resendInvitation(
         </html>
       `,
     });
+    if (!sent.success) throw new Error(sent.error);
   } catch (error) {
     console.error('Failed to resend invitation email:', error);
     throw new Error('Failed to send email');

@@ -4,6 +4,7 @@
  * Safety-first approach with strict validation and role-based access
  */
 
+import { randomBytes, randomUUID } from 'crypto';
 import { NextAuthOptions } from 'next-auth';
 // import { PrismaAdapter } from '@next-auth/prisma-adapter'; // Standard adapter doesn't work with lowercase table names
 import GoogleProvider from 'next-auth/providers/google';
@@ -111,6 +112,13 @@ const ADMIN_EMAILS: string[] = (process.env.ADMIN_EMAILS || '')
   .map((e) => e.trim().toLowerCase())
   .filter(Boolean);
 
+// Registering with an address does not prove it is yours; a verified email or an OAuth sign-in does
+async function ownsEmail(email: string, provider?: string): Promise<boolean> {
+  if (provider && provider !== 'credentials') return true;
+  const user = await prisma.users.findUnique({ where: { email }, select: { emailVerified: true } });
+  return Boolean(user?.emailVerified);
+}
+
 // Build providers array dynamically
 const providers: any[] = [
   // Email/Password authentication
@@ -128,7 +136,7 @@ const providers: any[] = [
       try {
         // Find user by email
         const user = await prisma.users.findUnique({
-          where: { email: credentials.email },
+          where: { email: credentials.email.trim().toLowerCase() },
           select: {
             id: true,
             email: true,
@@ -153,8 +161,9 @@ const providers: any[] = [
           return null;
         }
 
-        // Check if user is active
-        if (user.status !== UserStatus.ACTIVE) {
+        // A suspension that is over is lifted in the signIn callback
+        const suspensionOver = user.status === UserStatus.SUSPENDED && user.suspendedUntil && user.suspendedUntil <= new Date();
+        if (user.status !== UserStatus.ACTIVE && !suspensionOver) {
           return null;
         }
 
@@ -276,6 +285,8 @@ if (facebookConfig.FACEBOOK_CLIENT_ID && facebookConfig.FACEBOOK_CLIENT_SECRET) 
   console.warn('Facebook OAuth not configured (FACEBOOK_CLIENT_ID/SECRET missing).');
 }
 
+const SESSION_MAX_AGE = 30 * 24 * 60 * 60; // 30 days
+
 export const authOptions: NextAuthOptions = {
   // Use custom Prisma adapter for lowercase model names (accounts, sessions, verificationtokens)
   adapter: CustomPrismaAdapter(prisma),
@@ -283,20 +294,34 @@ export const authOptions: NextAuthOptions = {
   // Authentication providers
   providers,
 
-  // Database session strategy for better security
+  // Sessions live in the database, which is the default with an adapter. Do not write
+  // strategy: 'database' here: NextAuth then refuses to start when no social sign-in is set up.
   session: {
-    // Email and password sign-in requires AUTH_SESSION_STRATEGY=jwt (see the README).
-    strategy: process.env.AUTH_SESSION_STRATEGY === 'jwt' ? 'jwt' : 'database',
     // Session expires after 30 days of inactivity
-    maxAge: 30 * 24 * 60 * 60, // 30 days
+    maxAge: SESSION_MAX_AGE,
     // Update session activity every 24 hours
     updateAge: 24 * 60 * 60, // 24 hours
   },
 
-  // JWT configuration (for API routes)
+  // After a password sign-in NextAuth puts the result of encode() in the session cookie, and
+  // with database sessions nothing ever recognises a JWT there: the visitor stayed signed out.
+  // So a real session is stored here and its token goes in the cookie, as for Google.
   jwt: {
-    // JWT expires after 1 hour for better security
-    maxAge: 60 * 60, // 1 hour
+    async encode({ token }) {
+      const userId = token?.['userId'];
+      if (typeof userId !== 'string') throw new Error('Password sign-in without a user');
+      const sessionToken = randomBytes(32).toString('hex');
+      await prisma.sessions.create({
+        data: {
+          id: randomUUID(),
+          sessionToken,
+          userId,
+          expires: new Date(Date.now() + SESSION_MAX_AGE * 1000),
+        },
+        select: { id: true },
+      });
+      return sessionToken;
+    },
   },
 
   // Custom pages for better UX and branding
@@ -369,7 +394,7 @@ export const authOptions: NextAuthOptions = {
           });
 
           // Promote to ADMIN if email is defined in ADMIN_EMAILS list
-          if (user.email && ADMIN_EMAILS.includes(user.email.toLowerCase())) {
+          if (user.email && ADMIN_EMAILS.includes(user.email.toLowerCase()) && (await ownsEmail(user.email, account?.provider))) {
             try {
               await prisma.users.update({
                 where: { email: user.email },
@@ -400,13 +425,11 @@ export const authOptions: NextAuthOptions = {
     },
 
     // Customize session data
-    async session({ session, user, token }) {
-      // Database sessions provide `user`; JWT sessions provide `token`.
-      const userId = user?.id ?? (token?.userId as string | undefined);
-      if (session.user && userId) {
+    async session({ session, user }) {
+      if (session.user && user) {
         // Add user role and safety info to session
         const dbUser = await prisma.users.findUnique({
-          where: { id: userId },
+          where: { id: user.id },
           select: {
             id: true,
             role: true,
@@ -419,7 +442,7 @@ export const authOptions: NextAuthOptions = {
         });
 
         if (dbUser) {
-          session.user.id = userId;
+          session.user.id = user.id;
           session.user.role = dbUser.role;
           session.user.status = dbUser.status;
           session.user.reputationScore = dbUser.reputationScore;

@@ -3,6 +3,7 @@
  * Main API route for team operations: create, list, discovery
  */
 
+import { blockedIds } from '@/services/safety/blocks';
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/core';
@@ -44,7 +45,9 @@ export async function GET(request: NextRequest) {
         if (radiusStr) filters.location.radius = parseInt(radiusStr);
       }
 
-      const { teams, total } = await TeamService.discover(filters, page, limit);
+      const { teams: found, total } = await TeamService.discover(filters, page, limit);
+      const blocked = await blockedIds(session?.user?.id);
+      const teams = found.filter((team) => !blocked.has(team.trainerId));
 
       return NextResponse.json({
         success: true,
@@ -134,17 +137,17 @@ export async function POST(request: NextRequest) {
     }
 
     const user = session.user as any;
-      if (!isTrainer(user) && !isAdmin(user)) {
-        return NextResponse.json(
-          { success: false, error: 'Only verified trainers and administrators can create teams' },
-          { status: 403 }
-        );
-      }
-
     const body = await request.json();
     const { action } = body;
 
     if (action === 'create' || !action) {
+      if (!isTrainer(user) && !isAdmin(user)) {
+        return NextResponse.json(
+          { success: false, error: 'Only trainers and administrators can create teams' },
+          { status: 403 }
+        );
+      }
+
       // Create new team
       // Normalise snake_case inputs
       const name = body.name;

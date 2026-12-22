@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { User, Bell, Shield, Ruler, Check, Loader2, RotateCcw } from 'lucide-react';
 import { YourDataSection } from '@/components/settings/your_data_section';
+import { BlockedPeople } from '@/components/safety/blocked_people';
 
 type SettingsTab = 'profile' | 'notifications' | 'privacy' | 'preferences';
 
@@ -38,13 +39,19 @@ function Toggle({
   on,
   onChange,
   disabled,
+  label,
 }: {
+  label: string;
   on: boolean;
   onChange: (val: boolean) => void;
   disabled?: boolean;
 }) {
   return (
     <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
       onClick={() => !disabled && onChange(!on)}
       disabled={disabled}
       className={`
@@ -206,9 +213,9 @@ export default function SettingsPage() {
   }
 
   const notificationItems = [
-    { key: 'safetyAlerts' as const, label: 'Workout Reminders', desc: 'Get reminders to log your workouts' },
-    { key: 'moderationNotifications' as const, label: 'Progress Updates', desc: 'Get updates about your fitness milestones' },
-    { key: 'allowTrainerMessages' as const, label: 'Trainer Messages', desc: 'Allow trainers to send you messages' },
+    { key: 'safetyAlerts' as const, label: 'Safety Alerts', desc: 'Get told about safety issues that affect your account' },
+    { key: 'moderationNotifications' as const, label: 'Moderation Updates', desc: 'Get told when content you posted or reported is reviewed' },
+    { key: 'allowTrainerMessages' as const, label: 'Trainer Messages', desc: 'Allow verified trainers to send you messages' },
     { key: 'allowGroupMessages' as const, label: 'Group Messages', desc: 'Allow messages from group chats' },
     { key: 'allowDirectMessages' as const, label: 'Direct Messages', desc: 'Allow direct messages from anyone' },
   ];
@@ -217,13 +224,13 @@ export default function SettingsPage() {
     { key: 'showOnlineStatus' as const, label: 'Show Online Status', desc: 'Let others see when you are online' },
     { key: 'showLastSeen' as const, label: 'Show Last Seen', desc: 'Display when you were last active' },
     { key: 'autoBlockFlaggedUsers' as const, label: 'Auto-block Flagged Users', desc: 'Automatically block flagged accounts' },
-    { key: 'requireVerifiedTrainers' as const, label: 'Verified Trainers Only', desc: 'Only allow verified trainers to contact you' },
+    { key: 'requireVerifiedTrainers' as const, label: 'Verified Trainers Only', desc: 'Only accept coaching from verified trainers' },
   ];
 
   return (
     <div className="space-y-6 animate-fade-in">
       <div>
-        <h2 className="text-2xl font-bold text-gray-900 font-display">Settings</h2>
+        <h1 className="text-2xl font-bold text-gray-900 font-display">Settings</h1>
         <p className="text-sm text-gray-500 mt-1">Manage your account and preferences.</p>
       </div>
 
@@ -237,6 +244,7 @@ export default function SettingsPage() {
                 <button
                   key={t.id}
                   onClick={() => setActiveTab(t.id)}
+                  aria-label={t.label}
                   className={`
                     flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-colors w-full text-left
                     ${activeTab === t.id
@@ -270,7 +278,7 @@ export default function SettingsPage() {
                 <div className="space-y-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Display Name</label>
-                    <input
+                    <input aria-label="Your name"
                       type="text"
                       value={profile.name}
                       onChange={(e) => setProfile({ ...profile, name: e.target.value })}
@@ -280,7 +288,7 @@ export default function SettingsPage() {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
-                    <input
+                    <input aria-label="your@email.com"
                       type="email"
                       value={profile.email}
                       disabled
@@ -291,7 +299,7 @@ export default function SettingsPage() {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Bio</label>
-                    <textarea
+                    <textarea aria-label="Tell us about yourself"
                       rows={3}
                       value={profile.trainerBio}
                       onChange={(e) => setProfile({ ...profile, trainerBio: e.target.value })}
@@ -343,6 +351,7 @@ export default function SettingsPage() {
                       <div className="flex items-center gap-2">
                         <SaveFeedback show={settingSaved === n.key} />
                         <Toggle
+                          label={n.label}
                           on={settings?.[n.key] as boolean ?? false}
                           onChange={(val) => updateSetting(n.key, val)}
                         />
@@ -376,7 +385,7 @@ export default function SettingsPage() {
                   {/* Profile visibility dropdown */}
                   <div className="mb-4 pb-4 border-b border-gray-100">
                     <label className="block text-sm font-medium text-gray-700 mb-1">Profile Visibility</label>
-                    <select
+                    <select aria-label="Profile Visibility"
                       value={settings?.profileVisibility ?? 'PUBLIC'}
                       onChange={(e) => updateSetting('profileVisibility', e.target.value)}
                       className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-gray-50 text-sm text-gray-900 outline-none focus:border-[#2b5069]"
@@ -397,12 +406,16 @@ export default function SettingsPage() {
                         <div className="flex items-center gap-2">
                           <SaveFeedback show={settingSaved === n.key} />
                           <Toggle
+                            label={n.label}
                             on={settings?.[n.key] as boolean ?? false}
                             onChange={(val) => updateSetting(n.key, val)}
                           />
                         </div>
                       </div>
                     ))}
+                  </div>
+                  <div className="border-t py-4">
+                    <BlockedPeople />
                   </div>
                   <YourDataSection />
                 </>
@@ -418,7 +431,7 @@ export default function SettingsPage() {
               <div className="space-y-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Weight Unit</label>
-                  <select
+                  <select aria-label="Weight Unit"
                     value={weightUnit}
                     onChange={(e) => setWeightUnit(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-gray-50 text-sm text-gray-900 outline-none focus:border-[#2b5069]"
@@ -429,7 +442,7 @@ export default function SettingsPage() {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Distance Unit</label>
-                  <select
+                  <select aria-label="Distance Unit"
                     value={distanceUnit}
                     onChange={(e) => setDistanceUnit(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-gray-50 text-sm text-gray-900 outline-none focus:border-[#2b5069]"
@@ -440,7 +453,7 @@ export default function SettingsPage() {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Date Format</label>
-                  <select
+                  <select aria-label="Date Format"
                     value={dateFormat}
                     onChange={(e) => setDateFormat(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-gray-50 text-sm text-gray-900 outline-none focus:border-[#2b5069]"

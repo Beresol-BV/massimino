@@ -6,7 +6,6 @@ import { authOptions } from '@/core/auth/config';
 import { prisma } from '@/core/database/client';
 import { UserRole } from '@prisma/client';
 import { bioProfileUrl } from '@/lib/bio-url'
-import { alias_for_trainer_email, email_for_trainer_alias } from '@/lib/trainer-aliases'
 
 export async function GET(request: NextRequest) {
   try {
@@ -19,21 +18,20 @@ export async function GET(request: NextRequest) {
 
     // Track bio link visit analytics
     if (action === 'track_visit' && username) {
-      const email = email_for_trainer_alias(username);
+      const user = await prisma.users.findFirst({
+        where: {
+          massiminoUsername: { equals: username, mode: 'insensitive' },
+          trainer_profiles: { isNot: null },
+        },
+        select: { id: true },
+      });
 
-      if (email) {
-        const user = await prisma.users.findUnique({
-          where: {
-            email: email,
-            role: UserRole.TRAINER
-          },
-          select: { id: true }
-        });
-
-        if (user) {
-          // Log the visit for analytics (you could create a separate model for this)
-          // For now, we'll return the tracking confirmation
-          const visitData = {
+      if (user) {
+        // Nothing is stored yet: this only confirms the visit
+        return NextResponse.json({
+          success: true,
+          message: 'Visit tracked successfully',
+          data: {
             trainerId: user.id,
             timestamp: new Date().toISOString(),
             utmSource: utmSource || 'direct',
@@ -41,14 +39,8 @@ export async function GET(request: NextRequest) {
             utmCampaign: utmCampaign || 'massitree',
             userAgent: request.headers.get('user-agent') || '',
             referer: request.headers.get('referer') || ''
-          };
-
-          return NextResponse.json({
-            success: true,
-            message: 'Visit tracked successfully',
-            data: visitData
-          });
-        }
+          }
+        });
       }
 
       return NextResponse.json({
@@ -69,14 +61,16 @@ export async function GET(request: NextRequest) {
       }
 
       const userEmail = session.user.email;
-      let username = '';
-
-      username = alias_for_trainer_email(userEmail) || '';
+      const account = await prisma.users.findUnique({
+        where: { id: session.user.id },
+        select: { massiminoUsername: true },
+      });
+      const username = account?.massiminoUsername;
 
       if (!username) {
         return NextResponse.json({
           success: false,
-          message: 'Username mapping not found for this email'
+          message: 'Choose a username on your profile first'
         }, { status: 404 });
       }
 

@@ -7,6 +7,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/core';
 import { prisma } from '@/core/database';
+import { ownUrl } from '@/lib/own_url';
+import { isBlocked } from '@/services/safety/blocks';
 import { createCheckoutSession } from '@/core/integrations/stripe';
 
 // ============================================================================
@@ -24,7 +26,8 @@ export async function POST(
     }
 
     const body = await request.json();
-    const { redirectUrl } = body;
+    // The person comes back to a page of this site, never to an address someone else chose
+    const redirectUrl = ownUrl(body.redirectUrl);
     const { packageId } = params;
 
     if (!redirectUrl) {
@@ -42,6 +45,21 @@ export async function POST(
 
     if (pkg.status !== 'ACTIVE') {
       return NextResponse.json({ error: 'Package is not active' }, { status: 400 });
+    }
+
+    if (await isBlocked(session.user.id, pkg.trainerId)) {
+      return NextResponse.json({ error: 'This trainer is not available' }, { status: 404 });
+    }
+    if (pkg.trainerId === session.user.id) {
+      return NextResponse.json({ error: 'This is your own package' }, { status: 400 });
+    }
+    // Buying again starts a new count, so the sessions already paid for come first
+    const current = await prisma.package_purchases.findUnique({
+      where: { packageId_clientId: { packageId, clientId: session.user.id } },
+      select: { status: true, sessionsRemaining: true, expiresAt: true },
+    });
+    if (current?.status === 'ACTIVE' && current.sessionsRemaining > 0 && current.expiresAt > new Date()) {
+      return NextResponse.json({ error: `You still have ${current.sessionsRemaining} sessions in this package` }, { status: 409 });
     }
 
     // Look up the trainer's Stripe Connect account

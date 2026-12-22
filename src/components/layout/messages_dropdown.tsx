@@ -118,7 +118,7 @@ export function MessagesDropdown({ userId }: MessagesDropdownProps) {
   const handleConversationClick = (conversationId: string) => {
     setIsOpen(false);
     // Navigate to the conversation page
-    window.location.href = `/messages/${conversationId}`;
+    window.location.href = `/messages?room=${conversationId}`;
   };
 
   return (
@@ -127,6 +127,8 @@ export function MessagesDropdown({ userId }: MessagesDropdownProps) {
         variant="ghost"
         size="sm"
         className="relative"
+        aria-label={totalUnread > 0 ? `Messages, ${totalUnread} unread` : 'Messages'}
+        aria-expanded={isOpen}
         onClick={() => setIsOpen(!isOpen)}
       >
         <MessageCircle className="h-5 w-5" />
@@ -145,6 +147,7 @@ export function MessagesDropdown({ userId }: MessagesDropdownProps) {
               variant="ghost"
               size="sm"
               onClick={() => setIsOpen(false)}
+              aria-label="Close messages"
               className="p-1"
             >
               <X className="h-4 w-4" />

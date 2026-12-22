@@ -9,6 +9,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/core/auth/config'
 import { prisma } from '@/core/database/client'
+import { effectiveVisibility } from '@/lib/profile_visibility'
+import { canMessage } from '@/services/messaging/can_message'
+import { isBlocked } from '@/services/safety/blocks'
 
 // ===== PRIVACY FUNCTIONS =====
 
@@ -18,17 +21,18 @@ import { prisma } from '@/core/database/client'
 function canViewProfile(
   user: any,
   viewerId: string | null,
-  viewerRole: string | null
+  viewerRole: string | null,
+  viewerVerified: boolean
 ): boolean {
   // Admins can view all profiles
   if (viewerRole === 'ADMIN') return true
 
   // Check profileVisibility setting
-  switch (user.profileVisibility) {
+  switch (effectiveVisibility(user)) {
     case 'PUBLIC':
       return true
     case 'TRAINERS_ONLY':
-      return viewerRole === 'TRAINER'
+      return viewerRole === 'TRAINER' && viewerVerified
     case 'CONNECTIONS_ONLY':
       // If viewer is authenticated, allow (connection check would be more complex)
       return viewerId !== null
@@ -37,30 +41,6 @@ function canViewProfile(
     default:
       return false
   }
-}
-
-/**
- * Check if user1 has blocked user2 or vice versa
- * TODO: Implement when BlockedUser model is added to Prisma schema
- */
-async function isBlocked(
-  _userId1: string,
-  _userId2: string | null
-): Promise<boolean> {
-  // Temporarily disabled - BlockedUser table doesn't exist yet
-  return false
-
-  // Future implementation:
-  // if (!userId2) return false
-  // const block = await prisma.blockedUser.findFirst({
-  //   where: {
-  //     OR: [
-  //       { blockerId: userId1, blockedId: userId2 },
-  //       { blockerId: userId2, blockedId: userId1 }
-  //     ]
-  //   }
-  // })
-  // return block !== null
 }
 
 /**
@@ -210,6 +190,7 @@ export async function GET(
 
         // Privacy Settings
         profileVisibility: true,
+        safety_settings: { select: { profileVisibility: true } },
         showRealName: true,
         showSocialMedia: true,
         locationVisibility: true,
@@ -264,7 +245,7 @@ export async function GET(
     }
 
     // 6. Privacy check: Can viewer see this profile?
-    if (!canViewProfile(user, effectiveViewerId, effectiveViewerRole)) {
+    if (!canViewProfile(user, effectiveViewerId, effectiveViewerRole, isOwnerPreview ? true : session?.user?.trainerVerified === true)) {
       if (isOwnerPreview) {
         // Owner preview: return helpful message instead of 403
         const viewerLabel = previewAs === 'anonymous' ? 'an anonymous visitor'
@@ -273,7 +254,7 @@ export async function GET(
           success: true,
           data: null,
           preview: true,
-          blockedReason: `Your profile is not visible to ${viewerLabel}. Your current visibility is set to "${user.profileVisibility}".`
+          blockedReason: `Your profile is not visible to ${viewerLabel}. Your current visibility is set to "${effectiveVisibility(user)}".`
         })
       }
       return NextResponse.json(
@@ -300,6 +281,7 @@ export async function GET(
 
     // 8. Filter user data based on privacy settings
     const publicProfile = filterUserData(user, effectiveViewerId)
+    publicProfile.canMessage = effectiveViewerId ? await canMessage(effectiveViewerId, user.id) : false
 
     // 9. Optionally include public sections
     const url = new URL(_request.url)

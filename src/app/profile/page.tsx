@@ -13,15 +13,14 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
-import { updateEmailAction, submitTrainerAccreditationAction, updateProfileBasicsAction, uploadAvatarAction, deleteTrainerCredentialAction, updateSocialMediaAction, updateFitnessPreferencesAction, updateLocationAction, uploadMediaAction, updateMediaSettingsAction, uploadTrainerCertificateAction, updateWorkoutSharingAction } from './actions';
+import { updateEmailAction, submitTrainerAccreditationAction, updateProfileBasicsAction, uploadAvatarAction, deleteTrainerCredentialAction, updateSocialMediaAction, updateFitnessPreferencesAction, updateLocationAction, uploadMediaAction, updateMediaSettingsAction, updateWorkoutSharingAction } from './actions';
 import CameraCapture from '@/components/ui/camera_capture';
 import SocialMediaIntegration from '@/components/ui/social_media_integration';
 import PersonaliseBackground from '@/components/profile/personalise_background';
 import { XPLevelProgress } from '@/components/profile/XPLevelProgress';
 import { FillTheGymSection } from '@/components/profile/FillTheGymSection';
 import { TrainingStats } from '@/components/profile/TrainingStats';
-import { TrainerPointsRewards } from '@/components/profile/TrainerPointsRewards';
-import { InvitationsReferrals } from '@/components/profile/InvitationsReferrals';
+import { save } from '@/lib/save';
 import { ProfileHeader, ProfileTab } from '@/components/profile/ProfileHeader';
 import { ProfilePreviewDialog } from '@/components/profile/ProfilePreviewDialog';
 import { Confetti, createConfettiBurst } from '@/components/animations';
@@ -66,10 +65,16 @@ export default function ProfilePage() {
   });
 
   // Gamification state
-  const [userXP, setUserXP] = useState(0);
-  const [mediaContributions, setMediaContributions] = useState(0);
-  const [featuredContributions, setFeaturedContributions] = useState(0);
-  const [achievements, setAchievements] = useState<any[]>([]);
+  const [trainingStats, setTrainingStats] = useState<{
+    total_xp: number;
+    programs: number;
+    completedSessions: number;
+    dayStreak: number;
+    totalVolumeKg: number;
+    bestLifts: Array<{ exercise: string; weight: string }>;
+    media: number;
+    featuredMedia: number;
+  } | null>(null);
   const [showConfetti, setShowConfetti] = useState(false);
 
   // Tab navigation state
@@ -84,6 +89,19 @@ export default function ProfilePage() {
 
   const user = session?.user;
   const isTrainer = user?.role === 'TRAINER';
+
+  // "I am a trainer" at sign-up with Google or LinkedIn ends here, at the button
+  useEffect(() => {
+    if (window.location.hash === '#trainer') setActiveTab('credentials');
+  }, []);
+
+  const [isJoiningAsTrainer, setIsJoiningAsTrainer] = useState(false);
+  const becomeTrainer = async () => {
+    setIsJoiningAsTrainer(true);
+    // The menu and the pages read the role from the session, so load the next one afresh
+    if (await save('/api/trainer/join', 'POST')) window.location.assign('/my-athletes');
+    else setIsJoiningAsTrainer(false);
+  };
 
   // Initialize form state from profile data (not session)
   useEffect(() => {
@@ -133,37 +151,13 @@ export default function ProfilePage() {
     const loadGamificationData = async () => {
       if (!user?.id) return;
 
-      let xpLoaded = false;
-      let mediaLoaded = false;
-
       try {
-        // Fetch user points/XP from profile stats
-        const pointsRes = await fetch(`/api/profile/stats?userId=${user.id}`);
-        if (pointsRes.ok) {
-          const pointsData = await pointsRes.json();
-          setUserXP(pointsData.totalXP || 0);
-          setAchievements(pointsData.achievements || []);
-          xpLoaded = true;
-        }
+        const res = await fetch('/api/profile/stats');
+        if (!res.ok) return;
+        const { stats } = await res.json();
+        setTrainingStats(stats);
       } catch {
-        // XP fetch failed
-      }
-
-      // Use demo data for now (TODO: create proper API endpoint)
-      // The media stats endpoint doesn't exist yet
-      if (!mediaLoaded) {
-        // Demo data - will be replaced when API is ready
-        setMediaContributions(12);
-        setFeaturedContributions(3);
-      }
-
-      if (!xpLoaded) {
-        // Demo XP data
-        setUserXP(2450);
-        setAchievements([
-          { id: '1', code: 'MEDIA_PIONEER', name: 'Media Pioneer', tier: 'BRONZE', iconColour: '#6B7280' },
-          { id: '2', code: 'VIDEO_CURATOR_10', name: 'Video Curator', tier: 'SILVER', iconColour: '#64748B' },
-        ]);
+        // The sections below stay hidden rather than show numbers we do not have
       }
     };
     loadGamificationData();
@@ -290,6 +284,8 @@ export default function ProfilePage() {
 
     const files = e.dataTransfer.files;
     if (files && files[0]) {
+      const input = e.currentTarget.querySelector<HTMLInputElement>('input[type=file]');
+      if (input) input.files = files;
       handleFilePreview(files[0]);
       setAvatarFileName(files[0].name);
     }
@@ -299,6 +295,19 @@ export default function ProfilePage() {
     const id = Math.random().toString(36).substr(2, 9);
     setNotifications(prev => [...prev, { id, type, message }]);
   };
+
+  // The link in the email-change message comes back here with its result
+  useEffect(() => {
+    const result = new URLSearchParams(window.location.search).get('email_change');
+    if (!result) return;
+    const messages: Record<string, string> = {
+      ok: 'Your new email address is confirmed.',
+      expired: 'This link has expired. Please ask for a new one.',
+      taken: 'Another account already uses this email address.',
+    };
+    showNotification(result === 'ok' ? 'success' : 'error', messages[result] ?? 'This link is not valid. Please ask for a new one.');
+    window.history.replaceState(null, '', window.location.pathname);
+  }, []);
 
   // Credential editing functions
   const startEditCredential = (index: number) => {
@@ -479,15 +488,15 @@ export default function ProfilePage() {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
                     <Label className="mb-1 block">Name</Label>
-                    <Input name="firstName" value={firstName} onChange={(e) => setFirstName(e.target.value)} placeholder="First name" />
+                    <Input aria-label="First name" name="firstName" value={firstName} onChange={(e) => setFirstName(e.target.value)} placeholder="First name" />
                   </div>
                   <div>
                     <Label className="mb-1 block">Surname</Label>
-                    <Input name="lastName" value={lastName} onChange={(e) => setLastName(e.target.value)} placeholder="Last name" />
+                    <Input aria-label="Last name" name="lastName" value={lastName} onChange={(e) => setLastName(e.target.value)} placeholder="Last name" />
                   </div>
                   <div>
                     <Label className="mb-1 block">Nickname</Label>
-                    <Input name="nickname" value={nickname} onChange={(e) => setNickname(e.target.value)} placeholder="johnny" />
+                    <Input aria-label="johnny" name="nickname" value={nickname} onChange={(e) => setNickname(e.target.value)} placeholder="johnny" />
                   </div>
                 </div>
                 <div className="space-y-2">
@@ -556,12 +565,12 @@ export default function ProfilePage() {
 
                 {/* Upload Area */}
                 <div className="flex-1">
-                  <form action={uploadAvatarAction} className="space-y-4" onSubmit={async (e) => {
+                  <form className="space-y-4" onSubmit={async (e) => {
                     e.preventDefault();
                     const formData = new FormData(e.currentTarget);
-                    await uploadAvatarAction(formData);
-                    await refreshProfile();
-                    showNotification('success', 'Avatar uploaded successfully');
+                    const result = await uploadAvatarAction(formData);
+                    if (result.ok) await refreshProfile();
+                    showNotification(result.ok ? 'success' : 'error', result.message);
                   }}>
                     <input type="hidden" name="userId" value={user?.id || ''} />
                     <div
@@ -575,6 +584,7 @@ export default function ProfilePage() {
                       <span className="mdi mdi-cloud-upload text-3xl text-muted-foreground mb-2 block" />
                       <p className="text-sm text-gray-600 mb-2">Drag & drop your image here, or click to browse</p>
                       <Input
+                        aria-label="Profile photo"
                         name="avatar"
                         type="file"
                         accept="image/png,image/jpeg,image/jpg,image/webp"
@@ -626,23 +636,23 @@ export default function ProfilePage() {
               {!isEditingEmail ? (
                 <div className="flex items-center justify-between p-4 bg-gray-50 rounded-lg">
                   <div className="flex items-center gap-3">
-                    <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                    <div className={`w-2 h-2 rounded-full ${profile?.emailVerified ? 'bg-green-500' : 'bg-amber-500'}`}></div>
                     <span className="font-medium text-gray-900">{user?.email}</span>
-                    <Badge variant="secondary" className="text-xs">Verified</Badge>
+                    {profile && <Badge variant="secondary" className="text-xs">{profile.emailVerified ? 'Verified' : 'Not verified'}</Badge>}
                   </div>
                   <Button variant="outline" size="sm" onClick={() => { setEmail(user?.email || ''); setIsEditingEmail(true); setFormErrors({}); }}>Edit</Button>
                 </div>
               ) : (
-                <form action={updateEmailAction} className="space-y-4" onSubmit={async (e) => {
+                <form className="space-y-4" onSubmit={async (e) => {
                   e.preventDefault();
                   const formData = new FormData(e.currentTarget);
-                  await updateEmailAction(formData);
-                  await refreshProfile();
-                  showNotification('success', 'Email updated successfully');
+                  const result = await updateEmailAction(formData);
+                  showNotification(result.ok ? 'success' : 'error', result.message);
+                  if (result.ok) setIsEditingEmail(false);
                 }}>
                   <input type="hidden" name="userId" value={user?.id || ''} />
                   <div className="space-y-2">
-                    <Input
+                    <Input aria-label="you@example.com"
                       name="email"
                       type="email"
                       required
@@ -701,59 +711,32 @@ export default function ProfilePage() {
             </CardContent>
           </Card>
 
-          {/* XP & Level Progress Section */}
-          <XPLevelProgress
-            totalXP={userXP}
-            achievements={achievements}
-            showAchievements={true}
-            onLevelClick={() => {
-              setShowConfetti(true);
-              setTimeout(() => setShowConfetti(false), 3000);
-            }}
-          />
+          {/* Every number here comes from the user's own records (/api/profile/stats) */}
+          {trainingStats && (
+            <>
+              <XPLevelProgress
+                totalXP={trainingStats.total_xp}
+                showAchievements={false}
+                onLevelClick={() => {
+                  setShowConfetti(true);
+                  setTimeout(() => setShowConfetti(false), 3000);
+                }}
+              />
 
-          {/* Fill The Gym Contributions Section */}
-          <FillTheGymSection
-            contributions={mediaContributions}
-            featuredCount={featuredContributions}
-          />
+              <FillTheGymSection
+                contributions={trainingStats.media}
+                featuredCount={trainingStats.featuredMedia}
+              />
 
-          {/* Training Stats Section */}
-          <TrainingStats
-            programs={3}
-            workouts={48}
-            dayStreak={7}
-            totalVolume={24500}
-            volumeUnit="kg"
-            personalRecords={[
-              { exercise: 'Bench Press', weight: '80kg' },
-              { exercise: 'Squat', weight: '100kg' },
-              { exercise: 'Deadlift', weight: '120kg' },
-            ]}
-          />
-
-          {/* Trainer Points & Rewards - Only for trainers */}
-          {isTrainer && (
-            <TrainerPointsRewards
-              currentPoints={1250}
-              totalEarned={3500}
-              redeemed={2250}
-              badgesEarned={5}
-            />
-          )}
-
-          {/* Invitations & Referrals - Only for trainers */}
-          {isTrainer && (
-            <InvitationsReferrals
-              sent={15}
-              accepted={8}
-              pending={3}
-              pointsEarned={800}
-              onInvite={() => {
-                // TODO: Open invite modal
-                console.log('Open invite modal');
-              }}
-            />
+              <TrainingStats
+                programs={trainingStats.programs}
+                workouts={trainingStats.completedSessions}
+                dayStreak={trainingStats.dayStreak}
+                totalVolume={trainingStats.totalVolumeKg}
+                volumeUnit="kg"
+                personalRecords={trainingStats.bestLifts}
+              />
+            </>
           )}
 
           {/* Admin Panel Access - Only for specific users */}
@@ -1445,13 +1428,15 @@ export default function ProfilePage() {
           </CardTitle>
           <CardDescription>
             {user?.trainerVerified
-              ? 'Your trainer credentials have been verified. You can now access all trainer features.'
-              : 'Verify your trainer status by providing an accredited credential and uploading proof (badge, PDF, or image).'
+              ? 'Your certificate has been checked. Your profile shows the Verified badge.'
+              : isTrainer
+                ? 'You are a trainer on Massimino. Send a certificate if you want the Verified badge.'
+                : 'Do you coach other people? Become a trainer in one step. It is free, and a certificate is optional.'
             }
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
-          <div className="flex items-center justify-between p-4 rounded-lg" style={{
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between p-4 rounded-lg" style={{
             backgroundColor: user?.trainerVerified ? '#f0fdf4' : '#fef3c7'
           }}>
             <div className="flex items-center gap-3">
@@ -1466,17 +1451,24 @@ export default function ProfilePage() {
               )}
               <div>
                 <p className="font-medium">
-                  Trainer Status: {user?.trainerVerified ? 'Verified' : 'Not Verified'}
+                  Trainer Status: {user?.trainerVerified ? 'Verified' : isTrainer ? 'Trainer' : 'Not a trainer yet'}
                 </p>
                 <p className="text-sm text-gray-600">
                   {user?.trainerVerified
                     ? 'You can create teams, manage athletes, and receive payments'
-                    : 'Complete verification to unlock trainer features'
+                    : isTrainer
+                      ? 'You can invite athletes, create teams and receive payments. Writing to people you do not coach needs the Verified badge.'
+                      : 'Invite athletes, create teams and offer your plans'
                   }
                 </p>
               </div>
             </div>
-            {!user?.trainerVerified && (
+            {!isTrainer && user?.role === 'CLIENT' && (
+              <Button className="whitespace-nowrap" disabled={isJoiningAsTrainer} onClick={becomeTrainer}>
+                {isJoiningAsTrainer ? 'One moment...' : 'Become a trainer'}
+              </Button>
+            )}
+            {!user?.trainerVerified && user?.role !== 'CLIENT' && (
               <Button
                 variant={isApplyingTrainer ? 'secondary' : 'default'}
                 onClick={() => setIsApplyingTrainer(v => !v)}
@@ -1496,12 +1488,16 @@ export default function ProfilePage() {
                 <h3 className="font-medium">Trainer Verification Application</h3>
               </div>
 
-              <form action={submitTrainerAccreditationAction} className="space-y-6" onSubmit={async (e) => {
+              <form className="space-y-6" onSubmit={async (e) => {
                 e.preventDefault();
                 const formData = new FormData(e.currentTarget);
-                await submitTrainerAccreditationAction(formData);
-                await refreshProfile(); // Refresh profile data after save
-                showNotification('success', 'Trainer verification application submitted successfully');
+                const result = await submitTrainerAccreditationAction(formData);
+                if (result.ok) {
+                  setIsApplyingTrainer(false);
+                  setCredentialFileName('');
+                  await refreshProfile();
+                }
+                showNotification(result.ok ? 'success' : 'error', result.message);
               }}>
                 <input type="hidden" name="userId" value={user?.id || ''} />
 
@@ -1526,8 +1522,10 @@ export default function ProfilePage() {
                   ) : (
                     <div className="space-y-2">
                       <Input
-                        name="providerQuery"
-                        placeholder="Search for your certification provider..."
+                        name="issuer"
+                        aria-label="Certification provider"
+                        maxLength={200}
+                        placeholder="Who issued your certificate?"
                         value={providerQuery}
                         onChange={(e) => setProviderQuery(e.target.value)}
                         className="transition-colors focus:border-blue-500"
@@ -1536,7 +1534,7 @@ export default function ProfilePage() {
                         <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
-                        Browse the provider list below to find and select your exact provider
+                        Choose it in the list at the bottom of this page, or type its name if it is not there
                       </p>
                     </div>
                   )}
@@ -1551,6 +1549,7 @@ export default function ProfilePage() {
                     </svg>
                     <p className="text-sm text-gray-600 mb-2">Upload your certification document</p>
                     <Input
+                      aria-label="Certification document"
                       name="credentialFile"
                       type="file"
                       accept="application/pdf,image/png,image/jpeg,image/jpg"
@@ -1558,8 +1557,8 @@ export default function ProfilePage() {
                         const file = e.target.files?.[0];
                         if (file) {
                           setCredentialFileName(file.name);
-                          if (file.size > 10 * 1024 * 1024) {
-                            showNotification('error', 'File size must be less than 10MB');
+                          if (file.size > 4 * 1024 * 1024) {
+                            showNotification('error', 'File size must be less than 4 MB');
                             e.target.value = '';
                             setCredentialFileName('');
                           }
@@ -1578,7 +1577,7 @@ export default function ProfilePage() {
                     </div>
                   )}
                   <p className="text-xs text-gray-500">
-                    Accepted formats: PDF, PNG, JPG (max 10MB). Ensure text is clearly readable.
+                    Accepted formats: PDF, PNG, JPG (max 4 MB). Ensure text is clearly readable.
                   </p>
                 </div>
 
@@ -1588,7 +1587,7 @@ export default function ProfilePage() {
                   <SubmitButton
                     label="Submit for Verification"
                     pendingLabel="Uploading Application..."
-                    disabled={!selectedProvider || !credentialFileName}
+                    disabled={(!selectedProvider && !providerQuery.trim()) || !credentialFileName}
                     className="flex-1"
                   />
                   <Button type="button" variant="outline" onClick={() => setIsApplyingTrainer(false)}>
@@ -1639,12 +1638,12 @@ export default function ProfilePage() {
             {/* Upload Credential / Certificate */}
             <div className="space-y-3">
               <h4 className="font-medium text-gray-900">Upload New Credential</h4>
-              <form action={uploadTrainerCertificateAction} className="space-y-4" onSubmit={async (e) => {
+              <form className="space-y-4" onSubmit={async (e) => {
                 e.preventDefault();
                 const formData = new FormData(e.currentTarget);
-                await uploadTrainerCertificateAction(formData);
-                await refreshProfile(); // Refresh profile data after save
-                showNotification('success', 'Credential uploaded successfully');
+                const result = await submitTrainerAccreditationAction(formData);
+                if (result.ok) await refreshProfile();
+                showNotification(result.ok ? 'success' : 'error', result.message);
               }}>
                 <input type="hidden" name="userId" value={user?.id || ''} />
                 <div className={`border-2 border-dashed rounded-lg p-6 text-center transition-colors ${dragActive ? 'border-blue-400 bg-blue-50' : 'border-gray-300 hover:border-gray-400'}`}
@@ -1655,6 +1654,8 @@ export default function ProfilePage() {
                     setDragActive(false);
                     const files = e.dataTransfer.files;
                     if (files && files[0]) {
+                      const input = e.currentTarget.querySelector<HTMLInputElement>('input[type=file]');
+                      if (input) input.files = files;
                       setCredentialUploadFileName(files[0].name);
                     }
                   }}
@@ -1664,15 +1665,15 @@ export default function ProfilePage() {
                   </svg>
                   <p className="text-sm text-gray-600 mb-2">Drag & drop your certificate here, or click to browse</p>
                   <Input
-                    name="certificateFile"
+                    name="credentialFile"
                     type="file"
-                    accept="application/pdf,application/msword,image/png,image/jpeg,image/jpg"
+                    accept="application/pdf,image/png,image/jpeg,image/jpg"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (file) {
                         setCredentialUploadFileName(file.name);
-                        if (file.size > 10 * 1024 * 1024) {
-                          showNotification('error', 'File size must be less than 10MB');
+                        if (file.size > 4 * 1024 * 1024) {
+                          showNotification('error', 'File size must be less than 4 MB');
                           e.target.value = '';
                           setCredentialUploadFileName('');
                         }
@@ -1681,13 +1682,13 @@ export default function ProfilePage() {
                     className="max-w-xs mx-auto"
                     required
                   />
-                  <p className="text-xs text-gray-500 mt-2">Accepted formats: DOC, PDF, PNG, JPG (max 10MB)</p>
+                  <p className="text-xs text-gray-500 mt-2">Accepted formats: PDF, PNG, JPG (max 4 MB)</p>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="issuer">Issuer / Provider (optional)</Label>
-                    <Input id="issuer" name="issuer" placeholder="e.g., National PT Association" />
+                    <Label htmlFor="issuer">Issuer / Provider</Label>
+                    <Input id="issuer" name="issuer" required placeholder="e.g., National PT Association" />
                   </div>
                 </div>
 
@@ -1902,7 +1903,7 @@ export default function ProfilePage() {
                         {/* Submission Date */}
                         {credential.submittedAt && (
                           <p className="text-xs text-gray-500">
-                            Submitted: {new Date(credential.submittedAt).toLocaleDateString()}
+                            Submitted: {new Date(credential.submittedAt).toLocaleDateString('en-GB')}
                           </p>
                         )}
 
@@ -1963,11 +1964,11 @@ export default function ProfilePage() {
                       </div>
 
                       {/* Credential File Preview */}
-                      {credential.credentialPath && (
+                      {credential.filePath && (
                         <div className="flex-shrink-0">
                           <div className="w-24 h-32 border rounded bg-white shadow-sm flex items-center justify-center">
                             {(() => {
-                              const p = String(credential.credentialPath).toLowerCase()
+                              const p = String(credential.filePath).toLowerCase()
                               if (p.endsWith('.pdf')) {
                                 return (
                                   <div className="text-center">
@@ -2004,9 +2005,7 @@ export default function ProfilePage() {
                             size="sm"
                             className="w-full mt-2 text-xs"
                             onClick={() => {
-                              if (credential.credentialPath) {
-                                window.open(credential.credentialPath, '_blank');
-                              }
+                              window.open(`/api/credentials/${user?.id}/${index}`, '_blank', 'noopener');
                             }}
                           >
                             <svg className="h-3 w-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2203,7 +2202,7 @@ function AccreditedProvidersBrowser({ onSelect }: { onSelect: (p: { id: string; 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="space-y-1">
             <Label className="text-sm font-medium">Search Provider</Label>
-            <Input
+            <Input aria-label="Provider name"
               value={q}
               onChange={(e) => { setPage(1); setQ(e.target.value) }}
               placeholder="Provider name..."
@@ -2212,7 +2211,7 @@ function AccreditedProvidersBrowser({ onSelect }: { onSelect: (p: { id: string; 
           </div>
           <div className="space-y-1">
             <Label className="text-sm font-medium">Country</Label>
-            <Input
+            <Input aria-label="Country"
               value={country}
               onChange={(e) => { setPage(1); setCountry(e.target.value) }}
               placeholder="Country..."
@@ -2221,7 +2220,7 @@ function AccreditedProvidersBrowser({ onSelect }: { onSelect: (p: { id: string; 
           </div>
           <div className="space-y-1">
             <Label className="text-sm font-medium">Qualification</Label>
-            <Input
+            <Input aria-label="Qualification"
               value={qualification}
               onChange={(e) => { setPage(1); setQualification(e.target.value) }}
               placeholder="Qualification..."

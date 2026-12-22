@@ -4,6 +4,7 @@
  * Comprehensive query functions for workout tracking and management
  */
 
+import { withProgrammeText, withProgrammeTexts } from '@/services/workout/programme_text';
 import crypto from 'crypto';
 import { prisma } from './client';
 import type {
@@ -301,7 +302,8 @@ export async function createWorkoutLogEntry(
     userId,
     data.exerciseId,
     averageWeight,
-    data.reps
+    data.reps,
+    data.unit
   );
 
   const is_volume_pr = await check_volume_record(
@@ -1664,7 +1666,7 @@ export async function getTrainingPrograms(filters: any = {}) {
     where.price = { gte: min, lte: max };
   }
 
-  return prisma.program_templates.findMany({
+  return withProgrammeTexts(await prisma.program_templates.findMany({
     where,
     include: {
       users: {
@@ -1677,14 +1679,14 @@ export async function getTrainingPrograms(filters: any = {}) {
     },
     orderBy: { rating: 'desc' },
     take: filters.limit || 20
-  });
+  }));
 }
 
 /**
  * Get training program by ID
  */
 export async function getTrainingProgramById(id: string) {
-  return prisma.program_templates.findUnique({
+  const program = await prisma.program_templates.findUnique({
     where: { id },
     include: {
       users: {
@@ -1712,6 +1714,7 @@ export async function getTrainingProgramById(id: string) {
       }
     }
   });
+  return program && withProgrammeText(program);
 }
 
 /**
@@ -1782,7 +1785,7 @@ export async function deleteTrainingProgram(id: string) {
  * Get user's programs
  */
 export async function getMyPrograms(userId: string) {
-  return prisma.program_templates.findMany({
+  return withProgrammeTexts(await prisma.program_templates.findMany({
     where: { createdBy: userId, isActive: true },
     include: {
       program_weeks: { orderBy: { weekNumber: 'asc' } },
@@ -1791,14 +1794,14 @@ export async function getMyPrograms(userId: string) {
       }
     },
     orderBy: { createdAt: 'desc' }
-  });
+  }));
 }
 
 /**
  * Search training programs
  */
 export async function searchTrainingPrograms(query: string, options: any = {}) {
-  return prisma.program_templates.findMany({
+  return withProgrammeTexts(await prisma.program_templates.findMany({
     where: {
       isActive: true,
       ...(options.publicOnly && { isPublic: true }),
@@ -1818,14 +1821,14 @@ export async function searchTrainingPrograms(query: string, options: any = {}) {
     },
     orderBy: { rating: 'desc' },
     take: options.limit || 20
-  });
+  }));
 }
 
 /**
  * Get user program subscriptions
  */
 export async function getUserProgramSubscriptions(userId: string) {
-  return prisma.program_subscriptions.findMany({
+  const subscriptions = await prisma.program_subscriptions.findMany({
     where: { userId, isActive: true },
     include: {
       program_templates: {
@@ -1881,6 +1884,7 @@ export async function getUserProgramSubscriptions(userId: string) {
       { startDate: 'desc' }
     ]
   });
+  return subscriptions.map((s) => ({ ...s, program_templates: withProgrammeText(s.program_templates) }));
 }
 
 /**
@@ -3007,9 +3011,12 @@ export async function listExerciseMediaDB(
       orderBy: { createdAt: 'desc' },
     });
   }
-  // Global exercise media: only public by default
+  // Anyone can suggest media; others see it once /admin/moderation/media_queue approves it
   return prisma.exercise_media.findMany({
-    where: { globalExerciseId: exerciseId, visibility: 'public' },
+    where: {
+      globalExerciseId: exerciseId,
+      OR: [{ visibility: 'public', status: 'approved' }, ...(options.userId ? [{ userId: options.userId }] : [])],
+    },
     orderBy: { createdAt: 'desc' },
   });
 }
@@ -3305,40 +3312,28 @@ export async function finalise_session_with_gamification(
  * @param exerciseId - Exercise ID
  * @param weight - Weight lifted (numeric value)
  * @param reps - Number of reps
+ * @param unit - 'KG' or 'LB'
  * @returns true if this is a PR, false otherwise
  */
 async function check_personal_record(
   userId: string,
   exerciseId: string,
   weight: number,
-  reps: number
+  reps: number,
+  unit: string
 ): Promise<boolean> {
-  // Find the highest weight for this exercise with the same or more reps
-  const previous_best = await prisma.workout_log_entries.findFirst({
-    where: {
-      userId,
-      exerciseId,
-      reps: { gte: reps }
-    },
-    orderBy: {
-      trainingVolume: 'desc'
-    },
-    select: {
-      weight: true,
-      trainingVolume: true
-    }
+  if (weight <= 0) return false; // bodyweight sets have no weight record
+
+  const in_kg = (value: number, from: string) => (from === 'LB' ? value * 0.45359237 : value);
+  const previous_sets = await prisma.workout_log_entries.findMany({
+    where: { userId, exerciseId, reps: { gte: reps } },
+    select: { weight: true, unit: true }
   });
 
-  if (!previous_best) {
-    // First time doing this exercise - it's a PR!
-    return true;
-  }
-
-  // Extract numeric weight from previous best (handles "135 lbs" format)
-  const previous_weight = parseFloat(previous_best.weight.replace(/[^\d.,]/g, ''));
-
-  // Is current weight higher than previous best?
-  return weight > previous_weight;
+  // Heaviest set for the same or more reps; sets may have been logged in either unit
+  return previous_sets.every(
+    (set) => in_kg(weight, unit) > in_kg(calculateAverageWeight(set.weight), set.unit)
+  );
 }
 
 /**

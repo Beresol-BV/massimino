@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/core'
 import { prisma } from '@/core/database'
+import { toNumber } from '@/lib/decimal'
 import { UserRole } from '@prisma/client'
+import { addDays, currentStreak as streakOf, dayKey, startOfUtcDay } from '@/lib/training_days'
 
 export const dynamic = 'force-dynamic'
 export const dynamicParams = true
@@ -99,23 +101,6 @@ export async function GET() {
 
     const userId = session.user.id
 
-    // Get user info for role-based dashboard
-    const user = await prisma.users.findUnique({
-      where: { id: userId },
-      select: { role: true, trainerVerified: true }
-    })
-
-    console.log('[Dashboard Stats API] User role:', user?.role, 'for userId:', userId)
-
-    // Get current date and week boundaries
-    const now = new Date()
-    const startOfWeek = new Date(now.setDate(now.getDate() - now.getDay()))
-    startOfWeek.setHours(0, 0, 0, 0)
-    const endOfWeek = new Date(startOfWeek)
-    endOfWeek.setDate(startOfWeek.getDate() + 6)
-    endOfWeek.setHours(23, 59, 59, 999)
-
-    // Get recent workout entries (last 30 days)
     const thirtyDaysAgo = new Date()
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30)
 
@@ -123,62 +108,151 @@ export async function GET() {
     const sixtyDaysAgo = new Date()
     sixtyDaysAgo.setDate(sixtyDaysAgo.getDate() - 60)
 
-    const recentWorkouts = await prisma.workout_log_entries.findMany({
-      where: {
-        userId,
-        date: {
-          gte: thirtyDaysAgo
+    // All at once: one after another they took 7 to 10 seconds
+    const [user, recentSets, totalSessions, exerciseUsage, volumeData, workoutDates, last30DaysSessions, previous30DaysSessions, last30DaysVolume, previous30DaysVolume, last30DaysSessionsWithDuration, previous30DaysSessionsWithDuration] = await Promise.all([
+      prisma.users.findUnique({
+        where: { id: userId },
+        select: { role: true, trainerVerified: true }
+      }),
+      // Latest sets whatever their age, so a returning user still sees their activity
+      prisma.workout_log_entries.findMany({
+        where: { userId },
+        include: {
+          exercises: {
+            select: {
+              name: true,
+              category: true
+            }
+          }
+        },
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+        take: 100
+      }),
+      prisma.workout_sessions.count({
+        where: {
+          userId,
+          isComplete: true
         }
-      },
-      include: {
-        exercises: {
-          select: {
-            name: true,
-            category: true
+      }),
+      prisma.workout_log_entries.groupBy({
+        by: ['exerciseId'],
+        where: {
+          userId
+        },
+        _count: {
+          exerciseId: true
+        },
+        orderBy: {
+          _count: {
+            exerciseId: 'desc'
+          }
+        },
+        take: 1
+      }),
+      prisma.workout_log_entries.aggregate({
+        where: {
+          userId,
+          trainingVolume: {
+            not: null
+          }
+        },
+        _sum: {
+          trainingVolume: true
+        }
+      }),
+      prisma.workout_log_entries.findMany({
+        where: { userId },
+        select: { date: true },
+        distinct: ['date'],
+        orderBy: { date: 'desc' }
+      }),
+      prisma.workout_sessions.count({
+        where: {
+          userId,
+          isComplete: true,
+          createdAt: { gte: thirtyDaysAgo }
+        }
+      }),
+      prisma.workout_sessions.count({
+        where: {
+          userId,
+          isComplete: true,
+          createdAt: {
+            gte: sixtyDaysAgo,
+            lt: thirtyDaysAgo
           }
         }
-      },
-      orderBy: {
-        date: 'desc'
-      },
-      take: 10
-    })
+      }),
+      prisma.workout_log_entries.aggregate({
+        where: {
+          userId,
+          date: { gte: thirtyDaysAgo },
+          trainingVolume: { not: null }
+        },
+        _sum: { trainingVolume: true }
+      }),
+      prisma.workout_log_entries.aggregate({
+        where: {
+          userId,
+          date: {
+            gte: sixtyDaysAgo,
+            lt: thirtyDaysAgo
+          },
+          trainingVolume: { not: null }
+        },
+        _sum: { trainingVolume: true }
+      }),
+      prisma.workout_sessions.findMany({
+        where: {
+          userId,
+          isComplete: true,
+          createdAt: { gte: thirtyDaysAgo },
+          duration: { not: null }
+        },
+        select: { duration: true }
+      }),
+      prisma.workout_sessions.findMany({
+        where: {
+          userId,
+          isComplete: true,
+          createdAt: {
+            gte: sixtyDaysAgo,
+            lt: thirtyDaysAgo
+          },
+          duration: { not: null }
+        },
+        select: { duration: true }
+      }),
+    ])
 
-    // Get workouts this week count
-    const workoutsThisWeek = await prisma.workout_log_entries.count({
-      where: {
-        userId,
-        date: {
-          gte: startOfWeek,
-          lte: endOfWeek
-        }
+    // One activity item per exercise per day, with its sets
+    const activityItems = new Map<string, {
+      id: string
+      date: Date
+      exercise: string
+      category: string
+      volumeKg: number
+      sets: Array<{ reps: number; weight: string; unit: string }>
+      userComments: string | null
+    }>()
+    for (const set of recentSets) {
+      const key = `${dayKey(set.date)}:${set.exerciseId}`
+      const item = activityItems.get(key) ?? {
+        id: set.id,
+        date: set.date,
+        exercise: set.exercises.name.replace(/\s+/g, ' ').trim(),
+        category: set.exercises.category,
+        volumeKg: 0,
+        sets: [],
+        userComments: null
       }
-    })
-
-    // Get total workout sessions
-    const totalSessions = await prisma.workout_sessions.count({
-      where: {
-        userId,
-        isComplete: true
-      }
-    })
+      item.sets.unshift({ reps: set.reps, weight: set.weight, unit: set.unit })
+      item.volumeKg += set.trainingVolume ?? 0
+      item.userComments = item.userComments ?? set.userComments
+      activityItems.set(key, item)
+    }
 
     // Get favorite exercise (most used)
-    const exerciseUsage = await prisma.workout_log_entries.groupBy({
-      by: ['exerciseId'],
-      where: {
-        userId
-      },
-      _count: {
-        exerciseId: true
-      },
-      orderBy: {
-        _count: {
-          exerciseId: 'desc'
-        }
-      },
-      take: 1
-    })
 
     let favoriteExercise: { name: string; count: number } | null = null
     if (exerciseUsage.length > 0) {
@@ -192,136 +266,26 @@ export async function GET() {
       }
     }
 
-    // Calculate total volume (sum of all training volumes)
-    const volumeData = await prisma.workout_log_entries.aggregate({
-      where: {
-        userId,
-        trainingVolume: {
-          not: null
-        }
-      },
-      _sum: {
-        trainingVolume: true
-      }
-    })
-
     const totalVolume = volumeData._sum.trainingVolume || 0
 
-    // Get workout streak (consecutive days with workouts)
-    const workoutDates = await prisma.workout_log_entries.findMany({
-      where: { userId },
-      select: { date: true },
-      distinct: ['date'],
-      orderBy: { date: 'desc' }
-    })
+    // Entry dates are calendar days (@db.Date), so compare them as days, not instants
+    const trainedDays = new Set(workoutDates.map((w) => dayKey(w.date)))
+    const today = startOfUtcDay(new Date())
 
-    let currentStreak = 0
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
+    const currentStreak = streakOf(workoutDates.map((w) => w.date))
 
-    for (let i = 0; i < workoutDates.length; i++) {
-      const workoutDate = new Date(workoutDates[i]!.date)
-      workoutDate.setHours(0, 0, 0, 0)
-
-      const expectedDate = new Date(today)
-      expectedDate.setDate(today.getDate() - i)
-
-      if (workoutDate.getTime() === expectedDate.getTime()) {
-        currentStreak++
-      } else {
-        break
-      }
-    }
-
-    // Get weekly workout count for the last 4 weeks
-    const weeklyStats: Array<{ week: string; count: number }> = []
-    for (let i = 0; i < 4; i++) {
-      const weekStart = new Date(startOfWeek)
-      weekStart.setDate(startOfWeek.getDate() - (i * 7))
-      const weekEnd = new Date(weekStart)
-      weekEnd.setDate(weekStart.getDate() + 6)
-
-      const count = await prisma.workout_log_entries.count({
-        where: {
-          userId,
-          date: {
-            gte: weekStart,
-            lte: weekEnd
-          }
-        }
-      })
-
-      weeklyStats.unshift({
-        week: `Week ${4 - i}`,
-        count
-      })
-    }
-
-    // Calculate 30-day workout stats with trends
-    const last30DaysSessions = await prisma.workout_sessions.count({
-      where: {
-        userId,
-        isComplete: true,
-        createdAt: { gte: thirtyDaysAgo }
+    // Days trained per week, Monday to Sunday, for the last 4 weeks
+    const startOfWeek = addDays(today, -((today.getUTCDay() + 6) % 7))
+    const daysTrainedFrom = (weekStart: Date) =>
+      Array.from({ length: 7 }, (_, i) => dayKey(addDays(weekStart, i))).filter((d) => trainedDays.has(d)).length
+    const weeklyStats = [3, 2, 1, 0].map((weeksAgo) => {
+      const weekStart = addDays(startOfWeek, -7 * weeksAgo)
+      return {
+        week: weekStart.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }),
+        count: daysTrainedFrom(weekStart)
       }
     })
-
-    const previous30DaysSessions = await prisma.workout_sessions.count({
-      where: {
-        userId,
-        isComplete: true,
-        createdAt: {
-          gte: sixtyDaysAgo,
-          lt: thirtyDaysAgo
-        }
-      }
-    })
-
-    // Calculate volume for last 30 days
-    const last30DaysVolume = await prisma.workout_log_entries.aggregate({
-      where: {
-        userId,
-        date: { gte: thirtyDaysAgo },
-        trainingVolume: { not: null }
-      },
-      _sum: { trainingVolume: true }
-    })
-
-    const previous30DaysVolume = await prisma.workout_log_entries.aggregate({
-      where: {
-        userId,
-        date: {
-          gte: sixtyDaysAgo,
-          lt: thirtyDaysAgo
-        },
-        trainingVolume: { not: null }
-      },
-      _sum: { trainingVolume: true }
-    })
-
-    // Calculate average session duration (last 30 days)
-    const last30DaysSessionsWithDuration = await prisma.workout_sessions.findMany({
-      where: {
-        userId,
-        isComplete: true,
-        createdAt: { gte: thirtyDaysAgo },
-        duration: { not: null }
-      },
-      select: { duration: true }
-    })
-
-    const previous30DaysSessionsWithDuration = await prisma.workout_sessions.findMany({
-      where: {
-        userId,
-        isComplete: true,
-        createdAt: {
-          gte: sixtyDaysAgo,
-          lt: thirtyDaysAgo
-        },
-        duration: { not: null }
-      },
-      select: { duration: true }
-    })
+    const workoutsThisWeek = daysTrainedFrom(startOfWeek)
 
     // Durations are stored in seconds; the dashboard shows minutes.
     // Ignore impossible values (negative, or sessions left open for hours or days).
@@ -336,18 +300,13 @@ export async function GET() {
     const avgSessionDuration = averageMinutes(last30DaysSessionsWithDuration)
     const prevAvgSessionDuration = averageMinutes(previous30DaysSessionsWithDuration)
 
-    // Calculate trend indicators
-    const sessionsTrend = previous30DaysSessions === 0
-      ? (last30DaysSessions > 0 ? 100 : 0)
-      : Math.round(((last30DaysSessions - previous30DaysSessions) / previous30DaysSessions) * 100)
+    // Change against the previous 30 days; null when there is nothing to compare with
+    const trend = (current: number, previous: number): number | null =>
+      previous > 0 ? Math.round(((current - previous) / previous) * 100) : null
 
-    const volumeTrend = (previous30DaysVolume._sum.trainingVolume || 0) === 0
-      ? ((last30DaysVolume._sum.trainingVolume || 0) > 0 ? 100 : 0)
-      : Math.round((((last30DaysVolume._sum.trainingVolume || 0) - (previous30DaysVolume._sum.trainingVolume || 0)) / (previous30DaysVolume._sum.trainingVolume || 0)) * 100)
-
-    const durationTrend = prevAvgSessionDuration === 0
-      ? (avgSessionDuration > 0 ? 100 : 0)
-      : Math.round(((avgSessionDuration - prevAvgSessionDuration) / prevAvgSessionDuration) * 100)
+    const sessionsTrend = trend(last30DaysSessions, previous30DaysSessions)
+    const volumeTrend = trend(last30DaysVolume._sum.trainingVolume || 0, previous30DaysVolume._sum.trainingVolume || 0)
+    const durationTrend = trend(avgSessionDuration, prevAvgSessionDuration)
 
     const thirtyDayStats = {
       totalSessions: last30DaysSessions,
@@ -376,15 +335,15 @@ export async function GET() {
       });
 
       if (trainerProfile) {
-        // Get upcoming appointments
-        const upcomingAppointments = await prisma.appointments.count({
+        // Meetings hosted in the next 7 days
+        const upcomingAppointments = await prisma.live_workout_sessions.count({
           where: {
-            trainerId: trainerProfile.id,
+            trainerId: session.user.id,
+            isActive: true,
             scheduledAt: {
               gte: new Date(),
               lte: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // Next 7 days
-            },
-            status: { in: ['SCHEDULED', 'CONFIRMED'] }
+            }
           }
         });
 
@@ -426,8 +385,8 @@ export async function GET() {
         trainerStats = {
           totalClients: trainerProfile.totalClients,
           activeClients: trainerProfile.activeClients,
-          totalEarnings: trainerProfile.totalEarnings,
-          monthlyEarnings: monthlyPayments._sum.trainerEarnings || 0,
+          totalEarnings: toNumber(trainerProfile.totalEarnings),
+          monthlyEarnings: toNumber(monthlyPayments._sum.trainerEarnings),
           averageRating: reviewStats._avg.rating || 0,
           totalReviews: reviewStats._count,
           upcomingAppointments,
@@ -550,20 +509,9 @@ export async function GET() {
       };
     }
 
-    console.log('[Dashboard Stats API] Returning userRole:', user?.role)
-
     const response: any = {
       userRole: user?.role,
-      recentWorkouts: recentWorkouts.map(workout => ({
-        id: workout.id,
-        date: workout.date,
-        exercise: workout.exercises.name,
-        category: workout.exercises.category,
-        sets: workout.setNumber,
-        reps: workout.reps,
-        weight: workout.weight,
-        userComments: workout.userComments
-      })),
+      recentWorkouts: Array.from(activityItems.values()).slice(0, 20),
       stats: {
         workoutsThisWeek,
         totalSessions,

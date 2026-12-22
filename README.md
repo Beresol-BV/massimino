@@ -13,9 +13,10 @@ You are welcome to run it, build on it and improve it. Contributions go through 
 - **Training programmes:** a catalogue of templates, with subscriptions and progress tracking
 - **Exercise library:** searchable exercises with images and media
 - **Massichat:** an AI fitness coach, with your choice of OpenAI or Mistral
-- **Trainers and teams:** public profiles, coach and athlete management, invitations and challenges
+- **Trainers and teams:** anyone can become a trainer; public profiles, coaching requests, plans and packages, invitations and challenges
+- **Meetings and messages:** between coaches, athletes and teams
 - **Assessments and nutrition:** posture, cardio and readiness forms, plus nutrition tools
-- **Safety tools:** content moderation and reporting
+- **Safety tools:** report and block, with a moderation page for administrators
 - **Account controls:** data export and account deletion
 - **Admin area:** users, moderation, partnerships and analytics
 
@@ -25,26 +26,17 @@ Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Prisma with Postgre
 
 ## Getting started
 
-You need Node.js 18.17 or newer (below 25) and a PostgreSQL database.
+You need Node.js 18.17 or newer (below 25) and either [Docker](https://www.docker.com/) or your own PostgreSQL.
 
 ```bash
 git clone https://github.com/Beresol-BV/massimino.git
 cd massimino
 npm ci
-
-# Create .env with the four required settings
-cat > .env <<ENV
-DATABASE_URL="postgresql://postgres:postgres@localhost:5432/massimino"
-NEXTAUTH_URL="http://localhost:3000"
-NEXTAUTH_SECRET="$(openssl rand -base64 32)"
-AUTH_SESSION_STRATEGY="jwt"
-ENV
-
-npx prisma db push           # creates the tables
-npm run db:seed              # adds sample exercises and demo accounts
-npm run db:seed:programmes   # fills the training programme catalogue
-npm run dev                  # http://localhost:3000
+npm run setup   # settings, database, tables and sample data
+npm run dev     # http://localhost:3000
 ```
+
+`npm run setup` writes a `.env` for you and starts PostgreSQL in Docker. To use your own local PostgreSQL, run `DATABASE_URL="postgresql://user:password@localhost:5432/massimino" npm run setup` the first time. It never changes an existing `.env`, and it refuses any database that is not on your computer.
 
 Create a user through the sign-up page and sign in with your email and password. To make yourself an admin, add your address to `ADMIN_EMAILS` in `.env` before signing in.
 
@@ -58,13 +50,15 @@ npx ts-node scripts/import-free-exercise-db.ts
 
 ### Optional features
 
-The app runs with only the four required settings above (`AUTH_SESSION_STRATEGY="jwt"` is what makes email and password sign-in work). Every other feature switches itself off, or reports that it is not configured, until you add its keys to `.env`:
+The app runs with only the settings that `npm run setup` writes: `DATABASE_URL`, `NEXTAUTH_URL` and `NEXTAUTH_SECRET`. Every other feature switches itself off, or reports that it is not configured, until you add its keys to `.env`:
 
 | Feature | Variables |
 | --- | --- |
 | Massichat and AI suggestions | `OPENAI_API_KEY` or `MISTRAL_API_KEY` |
 | Google and social sign-in | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and others |
-| Email | `RESEND_API_KEY` or `SMTP_*` |
+| Email | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM_NAME`, or `RESEND_API_KEY` |
+| Emails about reported members | `MODERATION_EMAIL` (otherwise `SMTP_USER`) |
+| Erasing deleted accounts after 30 days | `CRON_SECRET`, and a daily request to `/api/cron/purge-deleted-accounts` |
 | File storage | `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
 | Payments | `MOLLIE_API_KEY`, `STRIPE_*` |
 
