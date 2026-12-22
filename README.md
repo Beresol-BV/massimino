@@ -25,26 +25,17 @@ Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Prisma with Postgre
 
 ## Getting started
 
-You need Node.js 18.17 or newer (below 25) and a PostgreSQL database.
+You need Node.js 18.17 or newer (below 25) and either [Docker](https://www.docker.com/) or your own PostgreSQL.
 
 ```bash
 git clone https://github.com/Beresol-BV/massimino.git
 cd massimino
 npm ci
-
-# Create .env with the four required settings
-cat > .env <<ENV
-DATABASE_URL="postgresql://postgres:postgres@localhost:5432/massimino"
-NEXTAUTH_URL="http://localhost:3000"
-NEXTAUTH_SECRET="$(openssl rand -base64 32)"
-AUTH_SESSION_STRATEGY="jwt"
-ENV
-
-npx prisma db push           # creates the tables
-npm run db:seed              # adds sample exercises and demo accounts
-npm run db:seed:programmes   # fills the training programme catalogue
-npm run dev                  # http://localhost:3000
+npm run setup   # settings, database, tables and sample data
+npm run dev     # http://localhost:3000
 ```
+
+`npm run setup` writes a `.env` for you and starts PostgreSQL in Docker. To use your own local PostgreSQL, run `DATABASE_URL="postgresql://user:password@localhost:5432/massimino" npm run setup` the first time. It never changes an existing `.env`, and it refuses any database that is not on your computer.
 
 Create a user through the sign-up page and sign in with your email and password. To make yourself an admin, add your address to `ADMIN_EMAILS` in `.env` before signing in.
 
